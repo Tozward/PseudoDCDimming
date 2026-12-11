@@ -94,6 +94,24 @@ public class CalibrationControllerTest {
     }
 
     @Test
+    public void convergesWhenInitialWindowValuesShareAClampedBrightness() {
+        var controller = new CalibrationController(0.0721f, 0.0721f, -1);
+        var result = CalibrationController.Decision.CHANGE_TARGET;
+        for (int attempt = 0; attempt < 22 && result == CalibrationController.Decision.CHANGE_TARGET; attempt++) {
+            float measured = 0.07f + 0.93f * Math.max(0, controller.windowCandidate() - 0.15f) / 0.85f;
+            result = settle(controller, measured, Math.round(4095 * measured));
+        }
+        assertEquals(CalibrationController.Decision.MATCH, result);
+    }
+
+    @Test
+    public void usesReportedZeroDbvAsALowerBound() {
+        var controller = new CalibrationController(0.0721f, Float.NaN, 327);
+        assertEquals(CalibrationController.Decision.CHANGE_TARGET, settle(controller, 0.07f, 0));
+        assertTrue(controller.windowCandidate() > 0.0721f);
+    }
+
+    @Test
     public void refusesDbvAboveReportedMaximum() {
         var controller = new CalibrationController(1.0f, Float.NaN, 4096);
         assertEquals(CalibrationController.Decision.OUT_OF_RANGE,

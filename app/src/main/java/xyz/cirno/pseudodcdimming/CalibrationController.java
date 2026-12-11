@@ -55,7 +55,7 @@ final class CalibrationController {
             return Decision.WAIT;
         }
 
-        int level = driverLevel > 0 ? driverLevel : -1;
+        int level = driverLevel >= 0 ? driverLevel : -1;
         sawDriverLevel |= level >= 0;
         float previousHal = lastHal;
         if (level == lastLevel && Math.abs(hal - previousHal) <= STABILITY_TOLERANCE) {
@@ -98,7 +98,7 @@ final class CalibrationController {
         boolean bracketed = foundLower && foundUpper;
         float next;
         if (requestedDbv > 0) {
-            next = bracketed || level == previousMeasuredLevel
+            next = bracketed || level == 0 || level == previousMeasuredLevel
                     ? Float.NaN : windowCandidate * requestedDbv / level;
         } else {
             next = estimateWindow(hal, bracketed);
@@ -127,8 +127,10 @@ final class CalibrationController {
 
     private float estimateWindow(float hal, boolean bracketed) {
         if (bracketed && upperHal > lowerHal) {
-            return lowerWindow + (requestedHal - lowerHal) * (upperWindow - lowerWindow)
-                    / (upperHal - lowerHal);
+            float fraction = (requestedHal - lowerHal) / (upperHal - lowerHal);
+            // Bisect instead when interpolation would keep probing a clamped range.
+            if (fraction < 0.1f || fraction > 0.9f) return Float.NaN;
+            return lowerWindow + fraction * (upperWindow - lowerWindow);
         }
         float measuredDifference = hal - previousMeasuredHal;
         float windowDifference = windowCandidate - previousWindow;
