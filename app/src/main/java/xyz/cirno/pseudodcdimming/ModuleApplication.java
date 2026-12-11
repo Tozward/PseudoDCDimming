@@ -7,6 +7,10 @@ import android.os.Looper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import io.github.libxposed.service.XposedService;
 import io.github.libxposed.service.XposedServiceHelper;
@@ -15,7 +19,10 @@ public final class ModuleApplication extends Application {
     private static final String CONFIG_GROUP = "config";
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<Runnable> serviceListeners = new ArrayList<>();
-    private XposedService xposedService;
+    private final ExecutorService settingsWorker = new ThreadPoolExecutor(
+            0, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+            task -> new Thread(task, "ModuleSettings"));
+    private volatile XposedService xposedService;
 
     @Override
     public void onCreate() {
@@ -35,8 +42,13 @@ public final class ModuleApplication extends Application {
         });
     }
 
+    void runSettingsTask(Runnable task) {
+        settingsWorker.execute(task);
+    }
+
     SharedPreferences getRemoteConfig() {
-        return xposedService == null ? null : xposedService.getRemotePreferences(CONFIG_GROUP);
+        var service = xposedService;
+        return service == null ? null : service.getRemotePreferences(CONFIG_GROUP);
     }
 
     void addServiceListener(Runnable listener) {

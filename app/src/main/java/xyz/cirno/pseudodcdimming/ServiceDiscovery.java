@@ -11,20 +11,21 @@ public class ServiceDiscovery {
     public static final int TRANSACTION_SERVICE_DISCOVERY = 0x67000000 | 114514;
     private static final String TAG = "ServiceDiscovery";
     private static final Result UNAVAILABLE = new Result(null, false, false, false);
-    private static IBinder displayManager;
+    private static volatile IBinder displayManager;
 
     record Result(IBacklightOverrideService service, boolean versionMismatch, boolean remoteConfig, boolean supportsCalibration) {}
 
     private static IBinder getDisplayManager() {
-        if (displayManager == null || !displayManager.isBinderAlive()) {
-            try {
-                displayManager = ServiceManager.getService(Context.DISPLAY_SERVICE);
-            } catch (RuntimeException e) {
-                Log.w(TAG, "Could not obtain the display service", e);
-                return null;
-            }
+        var cached = displayManager;
+        if (cached != null && cached.isBinderAlive()) return cached;
+        try {
+            var service = ServiceManager.getService(Context.DISPLAY_SERVICE);
+            displayManager = service;
+            return service;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not obtain the display service", e);
+            return null;
         }
-        return displayManager;
     }
 
     static Result discover() {

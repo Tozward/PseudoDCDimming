@@ -6,13 +6,13 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.RemoteCallbackList;
 import android.os.RemoteException;
 import android.util.Log;
 
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -59,10 +59,19 @@ public class BacklightOverrideService {
     private volatile BacklightOverridePreferenceLocal preference = BacklightOverridePreferenceLocal.DEFAULT;
     private final AtomicReference<Published> last = new AtomicReference<>(new Published(
             BacklightOverrideState.INVALID, -1, -1, false, null, NO_CALIBRATION, false));
-    private final ThreadPoolExecutor callbackExecutor =
-            new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-    private final CopyOnWriteArrayList<IBacklightOverrideStateListener> callbacks =
-            new CopyOnWriteArrayList<>();
+    private final ThreadPoolExecutor callbackExecutor = new ThreadPoolExecutor(
+            0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+            runnable -> new Thread(runnable, "PseudoDcNotify"));
+    private final Object callbackRegistrationLock = new Object();
+    private volatile boolean hasCallbacks;
+    private final RemoteCallbackList<IBacklightOverrideStateListener> callbacks = new RemoteCallbackList<>() {
+        @Override
+        public void onCallbackDied(IBacklightOverrideStateListener callback) {
+            synchronized (callbackRegistrationLock) {
+                hasCallbacks = getRegisteredCallbackCount() != 0;
+            }
+        }
+    };
     private final AtomicBoolean callbackPending = new AtomicBoolean();
     private final AtomicBoolean callbackScheduled = new AtomicBoolean();
 
@@ -462,16 +471,18 @@ public class BacklightOverrideService {
     private CalibrationReading readCalibration(int uid) {
         var current = adapter;
         var session = calibration.get();
-        var request = acceptedCalibrationRequest(current, session, uid);
+        var applied = acceptedCalibrationRequest(current, session, uid);
         var reading = new CalibrationReading();
         reading.halBrightness = Float.NaN;
         reading.nits = Float.NaN;
-        if (request == null) return reading;
+        if (applied == null) return reading;
 
         int driverLevel = PanelBacklight.readLevel();
         int driverMaximum = PanelBacklight.readMaximum();
-        if (request != acceptedCalibrationRequest(current, session, uid)) return reading;
+        if (applied != acceptedCalibrationRequest(current, session, uid)) return reading;
 
+        var request = applied.state().overrideRequest;
+        reading.requestSequence = applied.sequence();
         reading.halBrightness = request.sdrBacklightLevel;
         reading.nits = request.sdrBacklightNits;
         reading.driverLevel = driverLevel;
@@ -480,19 +491,20 @@ public class BacklightOverrideService {
         return reading;
     }
 
-    private BacklightRequest acceptedCalibrationRequest(
+    private Published acceptedCalibrationRequest(
             BacklightAdapterProxy current, CalibrationState state, int uid) {
-        if (current == null || !canDimDisplay(current)) return null;
+        if (current == null || state.restoring() != null || !canDimDisplay(current)) return null;
         var active = state.active();
         var applied = last.get();
         if (adapter != current || state != calibration.get() || applied.original() == null
+                || applied.calibration().active() != active
                 || !applied.complete() || !order.current(applied.sequence(), applied.power())
                 || (active != null && (active.uid != uid || applied.calibration() != state
                         || applied.state().overrideRequest != applied.state().request))) return null;
         var request = applied.state().overrideRequest;
         return DimmingPolicy.isValidLevel(request.sdrBacklightLevel)
                 && Float.isFinite(request.sdrBacklightNits) && request.sdrBacklightNits >= 0.0f
-                ? request : null;
+                ? applied : null;
     }
 
     record CalibrationState(CalibrationSession active, CalibrationSession restoring) {}
@@ -520,7 +532,7 @@ public class BacklightOverrideService {
     }
 
     private void scheduleCallback() {
-        if (callbacks.isEmpty()) return;
+        if (!hasCallbacks) return;
         callbackPending.set(true);
         if (!callbackScheduled.compareAndSet(false, true)) return;
         callbackExecutor.execute(this::dispatchLatest);
@@ -530,12 +542,18 @@ public class BacklightOverrideService {
         callbackPending.set(false);
         var state = last.get().state();
         try {
-            for (var listener : callbacks) {
-                try {
-                    listener.onBacklightUpdated(state.request, state.overrideRequest, state.gain);
-                } catch (RemoteException e) {
-                    callbacks.remove(listener);
+            int count = callbacks.beginBroadcast();
+            try {
+                for (int i = 0; i < count; i++) {
+                    try {
+                        callbacks.getBroadcastItem(i).onBacklightUpdated(
+                                state.request, state.overrideRequest, state.gain);
+                    } catch (RemoteException ignored) {
+                        // RemoteCallbackList removes callbacks when the client dies.
+                    }
                 }
+            } finally {
+                callbacks.finishBroadcast();
             }
         } finally {
             callbackScheduled.set(false);
@@ -685,13 +703,20 @@ public class BacklightOverrideService {
         @Override
         public void registerBacklightOverrideStateListener(IBacklightOverrideStateListener listener) {
             if (listener == null) return;
-            callbacks.addIfAbsent(listener);
+            synchronized (callbackRegistrationLock) {
+                callbacks.register(listener);
+                hasCallbacks = callbacks.getRegisteredCallbackCount() != 0;
+            }
             scheduleCallback();
         }
 
         @Override
         public void removeBacklightOverrideStateListener(IBacklightOverrideStateListener listener) {
-            if (listener != null) callbacks.removeIf(it -> it.asBinder().equals(listener.asBinder()));
+            if (listener == null) return;
+            synchronized (callbackRegistrationLock) {
+                callbacks.unregister(listener);
+                hasCallbacks = callbacks.getRegisteredCallbackCount() != 0;
+            }
         }
 
         @Override

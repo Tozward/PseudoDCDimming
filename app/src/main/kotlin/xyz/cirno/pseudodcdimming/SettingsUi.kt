@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,8 +66,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card as MiuixCard
 import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
@@ -85,6 +87,7 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme as miuixLight
 import top.yukonga.miuix.kmp.window.WindowDialog
 import java.math.BigDecimal
 import java.math.RoundingMode
+import kotlin.coroutines.resume
 
 class SettingsUi(private val activity: SettingsActivity) {
     private var state by mutableStateOf<SettingsActivity.ScreenState?>(null)
@@ -158,13 +161,12 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
                         stringResource(if (state.supportsCalibration()) R.string.white_screen_test_summary
                             else R.string.white_screen_test_unavailable),
                         enabled = state.supportsCalibration(), action = { editor = Editor.Test })
-                    val reading = state.lastTest()
-                    if (reading?.available == true) {
-                        SettingRow(miuix, stringResource(R.string.last_measurement), describeReading(reading))
+                    state.lastTest()?.let {
+                        SettingRow(miuix, stringResource(R.string.last_measurement), describeTest(it))
                     }
                 }
                 DisplayStatus(miuix, status,
-                    pref?.takeIf { it.enabled }?.minimumOverrideBacklightLevel)
+                    state.appliedPreference()?.takeIf { it.enabled }?.minimumOverrideBacklightLevel)
                 Group(miuix) {
                     SettingRow(miuix, stringResource(R.string.appearance_title)) {
                         SkinSelector(miuix, activity::useMiuix)
@@ -346,8 +348,14 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
                              miuix: Boolean, editor: Editor, close: () -> Unit) {
     val defaultLevel = state.preference()?.minimumOverrideBacklightLevel ?: .07f
     var percentInput by rememberSaveable { mutableStateOf(percentage(defaultLevel)) }
-    var currentReading by remember { mutableStateOf<CalibrationReading?>(null) }
-    var checkedReading by remember { mutableStateOf(false) }
+    var currentReading by remember(state.resumeCount(), state.supportsCalibration()) {
+        mutableStateOf<CalibrationReading?>(null)
+    }
+    var checkedReading by remember(state.resumeCount(), state.supportsCalibration()) {
+        mutableStateOf(!state.supportsCalibration())
+    }
+    var saveFailed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val saving = editor == Editor.Percentage
     val title = stringResource(if (saving) R.string.minimum_brightness_title else R.string.white_screen_test)
@@ -356,7 +364,19 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
 
     if (!saving) {
         LaunchedEffect(state.resumeCount(), state.supportsCalibration()) {
-            currentReading = withContext(Dispatchers.IO) { activity.readCalibration() }
+            if (!state.supportsCalibration()) return@LaunchedEffect
+            // The test window and the module both restore brightness after returning.
+            repeat(6) { attempt ->
+                if (attempt > 0) delay(120)
+                val reading = suspendCancellableCoroutine<CalibrationReading?> { continuation ->
+                    activity.readCalibration { continuation.resume(it) }
+                }
+                if (reading?.available == true) {
+                    currentReading = reading
+                    checkedReading = true
+                    return@LaunchedEffect
+                }
+            }
             checkedReading = true
         }
     }
@@ -364,7 +384,16 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
         focus.clearFocus()
         if (target != null) {
             if (saving) {
-                if (activity.setMinimum(target)) close()
+                saveFailed = false
+                scope.launch {
+                    when (suspendCancellableCoroutine<SettingsActivity.SaveResult> { continuation ->
+                        activity.setMinimum(target) { continuation.resume(it) }
+                    }) {
+                        SettingsActivity.SaveResult.APPLIED -> close()
+                        SettingsActivity.SaveResult.FAILED -> saveFailed = true
+                        SettingsActivity.SaveResult.INACTIVE -> Unit
+                    }
+                }
             } else {
                 activity.testPercentage(target)
             }
@@ -390,13 +419,16 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
                     label = { Text(inputLabel) }, supportingText = { Text(precisionHint) },
                     keyboardOptions = keyboard, singleLine = true)
             }
+            if (saving && saveFailed && state.errorMessage() != 0) {
+                ThemeText(miuix, stringResource(state.errorMessage()), small = true)
+            }
             if (!saving) {
                 val reading = currentReading
                 val live = if (reading?.available == true) describeReading(reading)
                     else stringResource(if (checkedReading) R.string.reading_unavailable else R.string.loading_summary)
                 ThemeText(miuix, stringResource(R.string.current_measurement, live), small = true)
-                state.lastTest()?.takeIf { it.available }?.let {
-                    ThemeText(miuix, stringResource(R.string.previous_measurement, describeReading(it)), small = true)
+                state.lastTest()?.let {
+                    ThemeText(miuix, stringResource(R.string.previous_measurement, describeTest(it)), small = true)
                 }
                 ThemeText(miuix, stringResource(R.string.white_screen_exit_summary), small = true)
             }
@@ -450,9 +482,19 @@ private fun describeRequest(request: BacklightRequest?): String =
     } else "—"
 
 @Composable
+private fun describeTest(result: SettingsActivity.TestResult): String {
+    val reading = describeReading(result.reading())
+    return if (result.approximate() && result.requested() in 0f..1f) {
+        stringResource(R.string.approximate_test_result, percentage(result.requested()), reading)
+    } else reading
+}
+
+@Composable
 private fun describeReading(reading: CalibrationReading): String {
-    val driver = if (reading.driverLevel < 0) stringResource(R.string.reading_unavailable)
-        else if (reading.driverMaximum > 0) "${reading.driverLevel}/${reading.driverMaximum}"
+    val driver = if (reading.driverLevel < 0 ||
+        (reading.driverMaximum > 0 && reading.driverLevel > reading.driverMaximum)) {
+        stringResource(R.string.reading_unavailable)
+    } else if (reading.driverMaximum > 0) "${reading.driverLevel}/${reading.driverMaximum}"
         else reading.driverLevel.toString()
     return stringResource(R.string.calibration_readout, percentage(reading.halBrightness),
         decimal(reading.nits, 2), driver)
