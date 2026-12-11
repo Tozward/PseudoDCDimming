@@ -81,6 +81,23 @@ public class DimmingPolicyTest {
     }
 
     @Test
+    public void enabledFloorLeavesBrightnessAtOrAboveItUnderSystemControl() {
+        var atFloor = new BacklightRequest(0.12f, 100.0f, 0.12f, 100.0f);
+        var aboveFloor = new BacklightRequest(0.20f, 150.0f, 0.20f, 150.0f);
+
+        for (var request : new BacklightRequest[]{atFloor, aboveFloor}) {
+            var result = DimmingPolicy.adjust(request, PREF, 2.0f, true);
+            assertSame(request, result.overrideRequest);
+            assertEquals(1.0f, result.gain, 0.0f);
+        }
+
+        var belowFloor = new BacklightRequest(0.06f, 60.0f, 0.06f, 60.0f);
+        var result = DimmingPolicy.adjust(belowFloor, PREF, 2.0f, true);
+        assertEquals(PREF.minimumOverrideBacklightLevel, result.overrideRequest.backlightLevel, 0.0f);
+        assertEquals(0.6f, result.gain, 0.0f);
+    }
+
+    @Test
     public void lowersGainBeforeSdrRisesEvenWhenPanelStaysAtFloor() {
         var previous = DimmingPolicy.adjust(
                 new BacklightRequest(0.02f, 20.0f, 0.08f, 80.0f), PREF, 2.0f, true);

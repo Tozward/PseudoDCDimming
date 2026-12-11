@@ -15,4 +15,5 @@
     <string name="start_white_test">开始测试</string>
     <string name="calibration_readout">硬件亮度%1$s%% · 标定%2$s cd/m² · 驱动等级 (DBV) %3$s</string>
     <string name="brightness_precision_hint">最多四位小数</string>
+    <string name="gain_at_or_above_floor">%1$s · 已达下限，跟随系统</string>
 </resources>

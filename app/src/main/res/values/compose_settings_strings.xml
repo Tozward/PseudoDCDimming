@@ -15,4 +15,5 @@
     <string name="start_white_test">Start test</string>
     <string name="calibration_readout">HAL %1$s%% · calibrated %2$s cd/m² · DBV %3$s</string>
     <string name="brightness_precision_hint">Up to 4 decimal places</string>
+    <string name="gain_at_or_above_floor">%1$s · At or above floor, following system</string>
 </resources>

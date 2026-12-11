@@ -163,7 +163,8 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
                         SettingRow(miuix, stringResource(R.string.last_measurement), describeReading(reading))
                     }
                 }
-                DisplayStatus(miuix, status)
+                DisplayStatus(miuix, status,
+                    pref?.takeIf { it.enabled }?.minimumOverrideBacklightLevel)
                 Group(miuix) {
                     SettingRow(miuix, stringResource(R.string.appearance_title)) {
                         SkinSelector(miuix, activity::useMiuix)
@@ -203,13 +204,21 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
 }
 
 @Composable
-private fun DisplayStatus(miuix: Boolean, status: State<SettingsActivity.Status?>) {
+private fun DisplayStatus(miuix: Boolean, status: State<SettingsActivity.Status?>,
+                          enabledFloor: Float?) {
     val measured = status.value ?: return
+    val requested = measured.requested()
+    val actual = measured.actual()
+    val gain = decimal(measured.gain(), 5)
+    val usesSystemBrightness = enabledFloor != null && requested != null
+            && requested.backlightLevel >= enabledFloor && actual != null
+            && actual.backlightLevel == requested.backlightLevel && measured.gain() == 1.0f
+    val gainSummary = if (usesSystemBrightness) stringResource(R.string.gain_at_or_above_floor, gain) else gain
     SectionLabel(miuix, stringResource(R.string.status_header))
     Group(miuix) {
-        SettingRow(miuix, stringResource(R.string.target_brightness_title), describeRequest(measured.requested()))
-        SettingRow(miuix, stringResource(R.string.hal_brightness_title), describeRequest(measured.actual()))
-        SettingRow(miuix, stringResource(R.string.gain_title), decimal(measured.gain(), 5))
+        SettingRow(miuix, stringResource(R.string.target_brightness_title), describeRequest(requested))
+        SettingRow(miuix, stringResource(R.string.hal_brightness_title), describeRequest(actual))
+        SettingRow(miuix, stringResource(R.string.gain_title), gainSummary)
     }
 }
 
