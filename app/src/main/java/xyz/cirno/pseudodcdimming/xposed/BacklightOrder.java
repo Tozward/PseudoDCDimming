@@ -46,6 +46,11 @@ final class BacklightOrder {
         return powerEpoch.get();
     }
 
+    boolean canCarryWakeRequest(long request, long previousPower, long newPower) {
+        return newPower == previousPower + 1 && powerEpoch.get() == newPower
+                && requestEpoch.get() == request + 1;
+    }
+
     boolean powerStable() {
         return powerChanges.get() == 0;
     }

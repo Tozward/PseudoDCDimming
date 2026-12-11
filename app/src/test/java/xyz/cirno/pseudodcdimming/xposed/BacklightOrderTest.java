@@ -61,6 +61,23 @@ public class BacklightOrderTest {
     }
 
     @Test
+    public void wakeCanCarryOnlyTheImmediatelyPreviousRequest() {
+        var order = new BacklightOrder();
+        long oldPower = order.powerEpoch();
+        long wakeBrightness = order.beginSystemCall();
+        order.endSystemCall();
+
+        long newPower = order.beginPowerChange();
+        assertTrue(order.canCarryWakeRequest(wakeBrightness, oldPower, newPower));
+        assertFalse(order.canCarryWakeRequest(wakeBrightness, oldPower - 1, newPower));
+        order.endPowerChange();
+        long newer = order.beginSystemCall();
+        assertFalse(order.canCarryWakeRequest(wakeBrightness, oldPower, newPower));
+        order.endSystemCall();
+        assertTrue(order.permitsReplay(newer, newPower));
+    }
+
+    @Test
     public void rollbackRequiresSameWriteEvenWhenGainValuesEqual() {
         assertTrue(BacklightOrder.ownsGainWrite(4, 4, 8, 8));
         assertFalse(BacklightOrder.ownsGainWrite(4, 5, 8, 8));

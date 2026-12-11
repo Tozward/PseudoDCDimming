@@ -112,7 +112,8 @@ public class XposedInit extends XposedModule {
                                BacklightOverrideService service) throws NoSuchMethodException {
         install(Reflect.method(surfaceControlProxy, "setDisplayPowerMode", IBinder.class, int.class), chain -> {
             int mode = (int) chain.getArg(1);
-            long power = service.beginPowerModeChange((IBinder) chain.getArg(0));
+            long power = service.beginPowerModeChange((IBinder) chain.getArg(0),
+                    mode == DimmingPolicy.POWER_MODE_NORMAL);
             if (power < 0) return chain.proceed();
             boolean applied = false;
             try {
@@ -240,7 +241,11 @@ public class XposedInit extends XposedModule {
             }
         } catch (Throwable failure) {
             if (earlyGain != null) service.restoreDimmingGain(adapter, sequence, power, replay, earlyGain);
-            service.reconcile(replay, power);
+            if (replay == null) {
+                service.systemCallFailed(adapter, sequence, power);
+            } else {
+                service.reconcile(replay, power);
+            }
             throw failure;
         }
         service.finishBacklight(adapter, calibration, update, vendorArgument, needsRetry, sequence, power, replay);

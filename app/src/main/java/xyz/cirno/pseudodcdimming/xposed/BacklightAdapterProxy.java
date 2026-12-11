@@ -57,6 +57,14 @@ final class BacklightAdapterProxy {
         return true;
     }
 
+    boolean isRequestedOn() {
+        try {
+            return requestedState.getInt(displayDevice) == Display.STATE_ON;
+        } catch (IllegalAccessException e) {
+            return false;
+        }
+    }
+
     boolean isScreenOn() {
         try {
             return DimmingPolicy.canDimDisplay(requestedState.getInt(displayDevice),
