@@ -41,6 +41,6 @@ dependencies {
     compileOnly 'androidx.annotation:annotation-jvm:1.11.0'
     compileOnly project(':hidden-api')
     compileOnly 'io.github.libxposed:api:102.0.0'
-    implementation 'io.github.libxposed:service:102.0.1'
+    implementation 'io.github.libxposed:service:102.0.0'
     testImplementation 'junit:junit:4.13.2'
 }
