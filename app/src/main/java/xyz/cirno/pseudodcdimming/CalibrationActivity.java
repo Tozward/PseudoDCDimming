@@ -14,6 +14,7 @@ import android.os.RemoteException;
 import android.util.Log;
 import android.view.Display;
 import android.view.View;
+import android.view.ViewPropertyAnimator;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -34,8 +35,7 @@ public final class CalibrationActivity extends Activity {
     private static final long SETTLE_DELAY_MS = 100;
     private static final long SAMPLE_INTERVAL_MS = 100;
     private static final long TEST_BUDGET_MS = 18_000;
-    private static final long WHITE_ENTER_MS = 260;
-    private static final long WHITE_FINISH_MS = 90;
+    private static final long WHITE_ENTER_MS = 350;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable sample = this::sampleReading;
     private final Runnable sampleTimeout = this::failTimedOut;
@@ -163,16 +163,13 @@ public final class CalibrationActivity extends Activity {
         window.setAttributes(attributes);
         hideSystemBars();
         var white = new View(this);
-        test.white = white;
         white.setBackgroundColor(Color.WHITE);
-        white.setAlpha(0.0f);
-        setContentView(white);
-        if (test.animate) {
-            white.animate().alpha(0.92f).setDuration(WHITE_ENTER_MS).withEndAction(() -> {
-                test.entryFinished = true;
-                finishReveal(test);
-            }).start();
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            white.setAlpha(0.0f);
+            test.reveal = white.animate().alpha(1.0f).setDuration(WHITE_ENTER_MS);
         }
+        setContentView(white);
+        if (test.reveal != null) test.reveal.start();
     }
 
     private void updateCalibration(TestSession test, float candidate) {
@@ -239,8 +236,6 @@ public final class CalibrationActivity extends Activity {
 
     private void complete(TestSession test, CalibrationReading reading, boolean approximate) {
         stopSampling();
-        test.brightnessReady = true;
-        finishReveal(test);
         hideSystemBars();
         setResult(RESULT_OK, new Intent()
                 .putExtra(EXTRA_REQUESTED_HAL, test.requestedHal)
@@ -249,12 +244,6 @@ public final class CalibrationActivity extends Activity {
                 .putExtra(EXTRA_MEASURED_NITS, reading.nits)
                 .putExtra(EXTRA_MEASURED_DBV, reading.driverLevel)
                 .putExtra(EXTRA_MEASURED_DBV_MAX, reading.driverMaximum));
-    }
-
-    private void finishReveal(TestSession test) {
-        if (session != test || !test.brightnessReady) return;
-        if (!test.animate) test.white.setAlpha(1.0f);
-        else if (test.entryFinished) test.white.animate().alpha(1.0f).setDuration(WHITE_FINISH_MS).start();
     }
 
     private void failTimedOut() {
@@ -282,7 +271,7 @@ public final class CalibrationActivity extends Activity {
         session = null;
         test.released = true;
         stopSampling();
-        if (test.white != null && test.animate) test.white.animate().cancel();
+        if (test.reveal != null) test.reveal.cancel();
 
         try {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -297,10 +286,7 @@ public final class CalibrationActivity extends Activity {
         private final Binder owner = new Binder();
         private final float requestedHal;
         private final CalibrationController controller;
-        private final boolean animate = ValueAnimator.areAnimatorsEnabled();
-        private View white;
-        private boolean entryFinished;
-        private boolean brightnessReady;
+        private ViewPropertyAnimator reveal;
         private volatile boolean released;
         private IBacklightOverrideService service;
 
