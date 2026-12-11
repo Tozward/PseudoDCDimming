@@ -4,13 +4,10 @@ plugins {
 
 android {
     namespace 'xyz.cirno.pseudodcbacklight.hiddenapi'
-
-    compileSdk 32
+    compileSdk 36
 
     defaultConfig {
-        minSdk 32
-        targetSdk 32
-
+        minSdk 31
     }
 
     compileOptions {
@@ -20,6 +17,6 @@ android {
 }
 
 dependencies {
-    annotationProcessor 'dev.rikka.tools.refine:annotation-processor:4.3.0'
-    compileOnly 'dev.rikka.tools.refine:annotation:4.3.0'
+    annotationProcessor "dev.rikka.tools.refine:annotation-processor:${libs.versions.refine.get()}"
+    compileOnly "dev.rikka.tools.refine:annotation:${libs.versions.refine.get()}"
 }

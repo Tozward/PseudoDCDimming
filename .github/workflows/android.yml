@@ -1,0 +1,78 @@
+name: Android
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+    inputs:
+      sign_compatibility_apk:
+        description: Sign an in-place update with the public AOSP test key used by the community APK
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+
+      - name: Build and verify
+        run: bash gradlew --continue :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+
+      - name: Sign and verify the compatibility APK
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_compatibility_apk
+        shell: bash
+        env:
+          AOSP_BUILD_REVISION: 045a3d6a3e359633a14853a5a5e1e4f2a11cbdae
+          COMMUNITY_CERT_SHA256: a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc
+        run: |
+          src="https://android.googlesource.com/platform/build/+/$AOSP_BUILD_REVISION/target/product/security"
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/pseudodc-signing.XXXXXX")
+          curl --fail --silent --show-error --location "$src/testkey.pk8?format=TEXT" |
+            base64 --decode > "$signing_dir/testkey.pk8"
+          curl --fail --silent --show-error --location "$src/testkey.x509.pem?format=TEXT" |
+            base64 --decode > "$signing_dir/testkey.x509.pem"
+
+          input=app/build/outputs/apk/release/app-release-unsigned.apk
+          output=app/build/outputs/apk/release/pseudodcdimming-os4.apk
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$apksigner" sign --key "$signing_dir/testkey.pk8" --cert "$signing_dir/testkey.x509.pem" \
+            --out "$output" "$input"
+          verification=$("$apksigner" verify --verbose --print-certs "$output")
+          printf '%s\n' "$verification"
+          actual=$(awk -F': ' '/^Signer #1 certificate SHA-256 digest:/ {print $2}' <<< "$verification")
+          test "$actual" = "$COMMUNITY_CERT_SHA256"
+
+      - name: Upload the signed APK
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_compatibility_apk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pseudodcdimming-os4-signed
+          path: app/build/outputs/apk/release/pseudodcdimming-os4.apk
+          if-no-files-found: error
+
+      - name: Upload the unsigned APK
+        if: github.event_name != 'workflow_dispatch' || !inputs.sign_compatibility_apk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pseudodcdimming-os4-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
