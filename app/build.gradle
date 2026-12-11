@@ -5,7 +5,8 @@ plugins {
 
 android {
     namespace 'xyz.cirno.pseudodcdimming'
-    compileSdk 37
+    compileSdk = 37
+    enableKotlin = false
 
     defaultConfig {
         applicationId "xyz.cirno.pseudodcdimming"
@@ -13,7 +14,7 @@ android {
         targetSdk 33
         // Keep the community version code so this test rollout can be reverted in place.
         versionCode 7
-        versionName "1.4.0"
+        versionName "1.4.1"
         resValue "string", "app_version_name", versionName
     }
 

@@ -4,7 +4,8 @@ plugins {
 
 android {
     namespace 'xyz.cirno.pseudodcbacklight.hiddenapi'
-    compileSdk 37
+    compileSdk = 37
+    enableKotlin = false
 
     defaultConfig {
         minSdk 31
