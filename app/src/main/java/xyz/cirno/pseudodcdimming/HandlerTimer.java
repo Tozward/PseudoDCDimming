@@ -2,40 +2,36 @@ package xyz.cirno.pseudodcdimming;
 
 import android.os.Handler;
 
-public final class HandlerTimer {
-    private Handler handler;
-    private Runnable callback;
-    private long intervalMillis;
+final class HandlerTimer {
+    private final Handler handler;
+    private final long intervalMillis;
+    private final Runnable pendingCallback;
+    private boolean active;
+    private boolean pending;
 
-    private Runnable wrapper;
-
-    public HandlerTimer(Handler handler, long intervalMillis, Runnable callback) {
+    HandlerTimer(Handler handler, long intervalMillis, Runnable callback) {
         this.handler = handler;
-        this.callback = callback;
         this.intervalMillis = intervalMillis;
-
-        wrapper = new Runnable() {
-            @Override
-            public void run() {
-                callback.run();
-                handler.postDelayed(this, HandlerTimer.this.intervalMillis);
+        pendingCallback = () -> {
+            synchronized (this) {
+                pending = false;
+                if (!active) return;
             }
+            callback.run();
         };
     }
 
-    public void start() {
-        handler.postDelayed(wrapper, intervalMillis);
+    synchronized void start() {
+        active = true;
     }
 
-    public void stop() {
-        handler.removeCallbacks(wrapper);
+    synchronized void request() {
+        if (active && !pending) pending = handler.postDelayed(pendingCallback, intervalMillis);
     }
 
-    public void setIntervalMillis(long interval) {
-        this.intervalMillis = interval;
-    }
-
-    public long getIntervalMillis() {
-        return intervalMillis;
+    synchronized void stop() {
+        active = false;
+        handler.removeCallbacks(pendingCallback);
+        pending = false;
     }
 }

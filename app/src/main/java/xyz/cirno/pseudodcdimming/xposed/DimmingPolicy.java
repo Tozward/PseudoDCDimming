@@ -38,13 +38,13 @@ final class DimmingPolicy {
                 || !Float.isFinite(preference.minimumOverrideBacklightNits)
                 || preference.minimumOverrideBacklightNits <= 0.0f
                 || !Float.isFinite(deviceMinimumNits) || deviceMinimumNits < 0.0f) {
-            return BacklightOverrideState.unchanged(request, preference);
+            return BacklightOverrideState.unchanged(request, preference, canDim);
         }
 
         float gain = Math.max(request.backlightNits, deviceMinimumNits)
                 / preference.minimumOverrideBacklightNits;
         if (!(gain > 0.0f && gain < 1.0f)) {
-            return BacklightOverrideState.unchanged(request, preference);
+            return BacklightOverrideState.unchanged(request, preference, canDim);
         }
 
         float sdrBacklight = request.sdrBacklightLevel;
@@ -58,6 +58,6 @@ final class DimmingPolicy {
         }
         var adjusted = new BacklightRequest(sdrBacklight, sdrNits,
                 preference.minimumOverrideBacklightLevel, preference.minimumOverrideBacklightNits);
-        return new BacklightOverrideState(request, adjusted, gain, preference);
+        return new BacklightOverrideState(request, adjusted, gain, preference, true);
     }
 }

@@ -17,7 +17,6 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
-import xyz.cirno.pseudodcdimming.BacklightRequest;
 import xyz.cirno.pseudodcdimming.BuildConfig;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideService;
 import xyz.cirno.pseudodcdimming.ServiceDiscovery;
@@ -111,23 +110,20 @@ public class XposedInit implements IXposedHookLoadPackage {
             protected void beforeHookedMethod(MethodHookParam param) {
                 var adapter = service.getAdapter(param.thisObject);
                 if (adapter == null) return;
-                var request = new BacklightRequest((float) param.args[0], (float) param.args[1],
+                var result = service.calculate(adapter, (float) param.args[0], (float) param.args[1],
                         (float) param.args[2], (float) param.args[3]);
-
-                boolean canDim = service.canDimDisplay(adapter) && DimmingPolicy.isValidLevel(request.backlightLevel);
-                var result = service.calculate(request, canDim);
                 if (result.gain < 1.0f) {
                     var last = service.lastUpdate().overrideRequest;
                     boolean gainBeforeBacklight = result.overrideRequest.backlightLevel > last.backlightLevel
                             || !DimmingPolicy.isValidLevel(last.backlightLevel);
                     if (!service.hasGainControl()
                             || (gainBeforeBacklight && !service.setDimmingGain(adapter, result.transformGain()))) {
-                        result = BacklightOverrideState.unchanged(request, result.effectivePreference);
+                        result = BacklightOverrideState.unchanged(result.request, result.effectivePreference, false);
                     } else if (gainBeforeBacklight) {
                         param.setObjectExtra(GAIN_SET_EARLY, Boolean.TRUE);
                     }
                 }
-                if (result.overrideRequest != request) {
+                if (result.overrideRequest != result.request) {
                     var brightness = result.overrideRequest;
                     param.args[0] = brightness.sdrBacklightLevel;
                     param.args[1] = brightness.sdrBacklightNits;
@@ -144,28 +140,13 @@ public class XposedInit implements IXposedHookLoadPackage {
                 var result = (BacklightOverrideState) param.getObjectExtra(BACKLIGHT_UPDATE);
                 if (result == null) return;
 
-                boolean canDim = service.canDimDisplay(adapter)
-                        && DimmingPolicy.isValidLevel(result.request.backlightLevel);
                 if (param.hasThrowable()) {
                     if (param.getObjectExtra(GAIN_SET_EARLY) != null) {
-                        service.setDimmingGain(adapter, canDim ? service.lastUpdate().transformGain() : 1.0f);
+                        service.setDimmingGain(adapter, service.lastUpdate().transformGain());
                     }
                     return;
                 }
-                if (canDim) {
-                    service.setDimmingGain(adapter, result.transformGain());
-                } else if (result.overrideRequest == result.request) {
-                    // The platform has just submitted its own brightness. A request already
-                    // clamped before a power-state change may still be using our higher floor.
-                    service.setTransformGain(1.0f);
-                }
-                if (DimmingPolicy.isValidLevel(result.request.backlightLevel)
-                        && service.canRememberBacklight(adapter)) {
-                    adapter.remember(result.request, param.args.length == 5 && (boolean) param.args[4]);
-                } else {
-                    adapter.forget();
-                }
-                service.publish(result);
+                service.finishBacklight(adapter, result, param.args.length == 5 && (boolean) param.args[4]);
             }
         });
 

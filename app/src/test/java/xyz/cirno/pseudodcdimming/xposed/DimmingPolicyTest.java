@@ -58,6 +58,19 @@ public class DimmingPolicyTest {
     }
 
     @Test
+    public void aCachedAmbientResultCannotSuppressDimmingAfterWake() {
+        var request = new BacklightRequest(0.02f, 20.0f, 0.02f, 20.0f);
+        var ambient = DimmingPolicy.adjust(request, PREF, 2.0f, false);
+        var awake = DimmingPolicy.adjust(request, PREF, 2.0f, true);
+        assertTrue(ambient.matches(request, PREF, false));
+        assertFalse(ambient.matches(request, PREF, true));
+        assertTrue(awake.matches(request, PREF, true));
+        assertFalse(awake.matches(request, PREF, false));
+        assertTrue(request.matches(0.02f, 20.0f, 0.02f, 20.0f));
+        assertFalse(request.matches(0.02f, 20.0f, -1.0f, 20.0f));
+    }
+
+    @Test
     public void screenOnAppliesFloorAndGainAtValidZeroBrightness() {
         var result = DimmingPolicy.adjust(new BacklightRequest(0.0f, 2.0f, 0.0f, 2.0f),
                 PREF, 2.0f, true);

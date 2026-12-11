@@ -60,10 +60,10 @@ public class SettingsActivity extends Activity {
             @Override
             public void onBacklightUpdated(BacklightRequest request, BacklightRequest override, float gain) throws RemoteException {
                 latestStatus = new Status(request, override, gain);
+                updateTimer.request();
             }
         };
         checkErrors();
-        syncXSharedPreferences();
     }
 
     private void checkErrors() {
@@ -95,23 +95,6 @@ public class SettingsActivity extends Activity {
         findViewById(R.id.errorBanner).setVisibility(android.view.View.VISIBLE);
     }
 
-    private void syncXSharedPreferences() {
-        if (service == null || xsp == null) return;
-        BacklightOverridePreference pref;
-        try {
-            pref = service.getPreference();
-        } catch (RemoteException e) {
-            return;
-        }
-        boolean dirty = xsp.getBoolean("enabled", false) != pref.enabled;
-        dirty = dirty || xsp.getFloat("minimum_brightness", 0.0f) != pref.minimumOverrideBacklightLevel;
-        dirty = dirty || xsp.getBoolean("gain_applied_twice", false) != pref.duplicateApplicationWorkaround;
-
-        if (dirty) {
-            writeXSharedPreferences(pref);
-        }
-    }
-
     private void writeXSharedPreferences(BacklightOverridePreference pref) {
         if (xsp == null) return;
         xsp.edit()
@@ -131,9 +114,10 @@ public class SettingsActivity extends Activity {
         super.onResume();
         if (service != null) {
             try {
-                service.registerBacklightOverrideStateListener(listener);
                 updateTimer.start();
+                service.registerBacklightOverrideStateListener(listener);
             } catch (RemoteException e) {
+                updateTimer.stop();
                 Log.e(TAG, "failed to register listener", e);
             }
         }

@@ -53,11 +53,18 @@ final class BacklightAdapterProxy {
     }
 
     void remember(BacklightRequest request, boolean galleryHdrBoost) {
-        lastRequest = new Replay(request, galleryHdrBoost);
+        var replay = lastRequest;
+        if (replay == null || replay.request != request || replay.galleryHdrBoost != galleryHdrBoost) {
+            lastRequest = new Replay(request, galleryHdrBoost);
+        }
     }
 
     void forget() {
         lastRequest = null;
+    }
+
+    boolean hasRequestToReplay() {
+        return lastRequest != null;
     }
 
     boolean reapplyLatestRequest() {

@@ -21,6 +21,13 @@ public final class BacklightRequest implements Parcelable {
         this.backlightNits = backlightNits;
     }
 
+    public boolean matches(float sdrLevel, float sdrNits, float level, float nits) {
+        return Float.compare(sdrBacklightLevel, sdrLevel) == 0
+                && Float.compare(sdrBacklightNits, sdrNits) == 0
+                && Float.compare(backlightLevel, level) == 0
+                && Float.compare(backlightNits, nits) == 0;
+    }
+
     public static final BacklightRequest INVALID = new BacklightRequest(Float.NaN, Float.NaN, Float.NaN, Float.NaN);
 
     // can't use AIDL source generator because we need to make it immutable (shrug

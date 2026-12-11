@@ -9,6 +9,9 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 final class Os4DisplayGate {
+    static final int NORMAL_REQUEST = 1;
+    static final int READY = 2;
+    static final int FULLY_READY = NORMAL_REQUEST | READY;
     private final Field displayId;
     private final Field powerRequest;
     private final Field policy;
@@ -61,18 +64,6 @@ final class Os4DisplayGate {
         });
     }
 
-    boolean hasNormalBrightnessRequest() {
-        var current = controller;
-        if (current == null) return false;
-        try {
-            var request = powerRequest.get(current);
-            var state = powerState.get(current);
-            return request != null && state != null && isNormalRequest(current, request, state);
-        } catch (IllegalAccessException e) {
-            return false;
-        }
-    }
-
     private boolean isNormalRequest(Object current, Object request, Object state)
             throws IllegalAccessException {
         int currentPolicy = policy.getInt(request);
@@ -81,20 +72,19 @@ final class Os4DisplayGate {
                 && !stateEarly.getBoolean(state);
     }
 
-    boolean isReady() {
+    int admission() {
         var current = controller;
-        if (current == null) return false;
+        if (current == null) return 0;
         try {
             var request = powerRequest.get(current);
             var state = powerState.get(current);
-            if (request == null || state == null || !isNormalRequest(current, request, state)) {
-                return false;
-            }
-            return DimmingPolicy.isWakeDisplayReady(reportedState.getInt(current) == reportedOn,
+            if (request == null || state == null || !isNormalRequest(current, request, state)) return 0;
+            boolean ready = DimmingPolicy.isWakeDisplayReady(reportedState.getInt(current) == reportedOn,
                     onUnblocker.get(current) != null || waitingForDoze.getBoolean(current),
                     fadeLevel.getFloat(state));
+            return ready ? FULLY_READY : NORMAL_REQUEST;
         } catch (IllegalAccessException e) {
-            return false;
+            return 0;
         }
     }
 }
