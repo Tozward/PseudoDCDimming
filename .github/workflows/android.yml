@@ -10,8 +10,12 @@ on:
         description: Sign an in-place update with the public AOSP test key used by the community APK
         type: boolean
         default: false
+      validated_run_id:
+        description: Optional successful push run to sign without repeating the build
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -22,6 +26,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.validated_run_id && '0' || '1' }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -30,12 +35,32 @@ jobs:
           java-version: '17'
 
       - name: Set up Gradle
+        if: !inputs.validated_run_id || !inputs.sign_compatibility_apk
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-provider: basic
 
       - name: Build and verify
+        if: !inputs.validated_run_id || !inputs.sign_compatibility_apk
         run: bash gradlew --continue :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+
+      - name: Download the verified build
+        if: inputs.validated_run_id && inputs.sign_compatibility_apk
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.validated_run_id }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          source_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
+            jq -er --arg repo "$GITHUB_REPOSITORY" --arg ref "$GITHUB_REF_NAME" '
+              select(.event == "push" and .path == ".github/workflows/android.yml"
+                     and .conclusion == "success" and .head_branch == $ref
+                     and .head_repository.full_name == $repo) | .head_sha')
+          git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
+          git diff --exit-code "$source_sha" "$GITHUB_SHA" -- . ':(exclude).github/workflows/android.yml'
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name pseudodcdimming-os4-unsigned --dir app/build/outputs/apk/release
 
       - name: Sign and verify the compatibility APK
         if: github.event_name == 'workflow_dispatch' && inputs.sign_compatibility_apk
