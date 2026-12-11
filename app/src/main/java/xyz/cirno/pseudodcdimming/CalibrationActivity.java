@@ -30,14 +30,13 @@ public final class CalibrationActivity extends Activity {
     public static final String EXTRA_APPROXIMATE = "xyz.cirno.pseudodcdimming.calibration.approximate";
 
     private static final String TAG = "CalibrationActivity";
-    private static final long SETTLE_DELAY_MS = 320;
-    private static final long SAMPLE_INTERVAL_MS = 175;
+    private static final long SETTLE_DELAY_MS = 100;
+    private static final long SAMPLE_INTERVAL_MS = 100;
     private static final long TEST_BUDGET_MS = 18_000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable sample = this::sampleReading;
     private final Runnable sampleTimeout = this::failTimedOut;
     private TestSession session;
-    private boolean brightnessApplied;
     private int exitNotice;
 
     public static Intent createIntent(Context context, float targetHalBrightness) {
@@ -72,13 +71,13 @@ public final class CalibrationActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && brightnessApplied) hideSystemBars();
+        if (hasFocus && session != null) hideSystemBars();
     }
 
     @Override
     public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
-        if (brightnessApplied) hideSystemBars();
+        if (session != null) hideSystemBars();
     }
 
     @Override
@@ -111,6 +110,13 @@ public final class CalibrationActivity extends Activity {
         setResult(RESULT_CANCELED);
         var test = new TestSession(requestedHal);
         session = test;
+        try {
+            prepareWindow();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not prepare the brightness test window", e);
+            fail(R.string.calibration_test_service_unavailable);
+            return;
+        }
         handler.postDelayed(sampleTimeout, TEST_BUDGET_MS);
         application().runDisplayTask(() -> startCalibration(test));
     }
@@ -132,49 +138,45 @@ public final class CalibrationActivity extends Activity {
             var discovery = ServiceDiscovery.discover();
             if (!test.released && discovery.supportsCalibration() && discovery.service() != null) {
                 test.service = discovery.service();
-                started = test.service.startCalibration(test.owner);
+                started = test.service.startCalibration(test.owner, test.controller.candidate());
             }
         } catch (RemoteException | RuntimeException e) {
             Log.w(TAG, "Could not begin the brightness test", e);
         }
         if (test.released) return;
-        if (started) handler.post(() -> showTest(test));
+        if (started) handler.post(() -> {
+            if (session == test) handler.postDelayed(sample, SETTLE_DELAY_MS);
+        });
         else handler.post(() -> failIfActive(test, R.string.calibration_test_service_unavailable));
     }
 
-    private void showTest(TestSession test) {
-        if (session != test) return;
-        if (!canTestOnDisplay()) {
-            fail(R.string.calibration_test_primary_display);
-            return;
-        }
-        try {
-            var window = getWindow();
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            window.setDecorFitsSystemWindows(false);
-            var attributes = window.getAttributes();
-            attributes.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-            attributes.screenBrightness = test.controller.windowCandidate();
-            brightnessApplied = true;
-            window.setAttributes(attributes);
-            var white = new View(this);
-            white.setBackgroundColor(Color.WHITE);
-            setContentView(white);
-            hideSystemBars();
-            handler.postDelayed(sample, SETTLE_DELAY_MS);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Could not prepare the brightness test window", e);
-            fail(R.string.calibration_test_service_unavailable);
-        }
+    private void prepareWindow() {
+        var window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        window.setDecorFitsSystemWindows(false);
+        var attributes = window.getAttributes();
+        attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        window.setAttributes(attributes);
+        hideSystemBars();
     }
 
-    private void applyBrightness(float brightness) {
-        var window = getWindow();
-        var attributes = window.getAttributes();
-        attributes.screenBrightness = brightness;
-        window.setAttributes(attributes);
-        brightnessApplied = true;
+    private void updateCalibration(TestSession test, float candidate) {
+        application().runDisplayTask(() -> {
+            if (test.released) return;
+            boolean updated = false;
+            try {
+                updated = test.service.updateCalibration(test.owner, candidate);
+            } catch (RemoteException | RuntimeException e) {
+                Log.w(TAG, "Could not update the brightness test", e);
+            }
+            boolean applied = updated;
+            handler.post(() -> {
+                if (session != test) return;
+                if (applied) handler.postDelayed(sample, SETTLE_DELAY_MS);
+                else fail(R.string.calibration_test_service_unavailable);
+            });
+        });
     }
 
     private void hideSystemBars() {
@@ -210,10 +212,7 @@ public final class CalibrationActivity extends Activity {
             switch (test.controller.observe(reading.available, reading.halBrightness,
                     reading.driverLevel, reading.requestSequence)) {
                 case WAIT -> handler.postDelayed(sample, SAMPLE_INTERVAL_MS);
-                case CHANGE_TARGET -> {
-                    applyBrightness(test.controller.windowCandidate());
-                    handler.postDelayed(sample, SETTLE_DELAY_MS);
-                }
+                case CHANGE_TARGET -> updateCalibration(test, test.controller.candidate());
                 case MATCH -> complete(test, reading, false);
                 case CLOSEST -> complete(test, reading, true);
                 case UNREACHABLE -> fail(R.string.calibration_test_hal_unstable);
@@ -226,6 +225,10 @@ public final class CalibrationActivity extends Activity {
 
     private void complete(TestSession test, CalibrationReading reading, boolean approximate) {
         stopSampling();
+        var white = new View(this);
+        white.setBackgroundColor(Color.WHITE);
+        setContentView(white);
+        hideSystemBars();
         setResult(RESULT_OK, new Intent()
                 .putExtra(EXTRA_REQUESTED_HAL, test.requestedHal)
                 .putExtra(EXTRA_APPROXIMATE, approximate)
@@ -262,14 +265,7 @@ public final class CalibrationActivity extends Activity {
         stopSampling();
 
         try {
-            var window = getWindow();
-            if (brightnessApplied) {
-                brightnessApplied = false;
-                var attributes = window.getAttributes();
-                attributes.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
-                window.setAttributes(attributes);
-            }
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not restore the calibration window", e);
         } finally {

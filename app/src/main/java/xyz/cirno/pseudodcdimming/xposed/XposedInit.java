@@ -69,6 +69,11 @@ public class XposedInit extends XposedModule {
         boolean separateDozeBrightness = displayGate != null && hookDozeBrightness(loader, service);
         if (displayGate != null) {
             displayGate.observe(this, controllerClass, service);
+            try {
+                service.setCalibrationBrightness(new Os4CalibrationBrightness(this, loader, controllerClass, service));
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                log(Log.WARN, TAG, "Native temporary brightness is unavailable for calibration", e);
+            }
             hookHdrLayers(loader, service);
             hookCommittedOn(loader, service);
             hookEarlyScreenExit(loader, service);
@@ -314,7 +319,7 @@ public class XposedInit extends XposedModule {
             response.version = IBacklightOverrideService.VERSION;
             response.service = service.binderService.asBinder();
             response.remoteConfig = true;
-            response.supportsCalibration = true;
+            response.supportsCalibration = service.supportsCalibration();
             response.writeToParcel(reply, Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
             return true;
         });

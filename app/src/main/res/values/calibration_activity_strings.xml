@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="calibration_test_primary_display">Open the test full screen on the phone’s main display.</string>
-    <string name="calibration_test_invalid_target">Enter a brightness above zero.</string>
-    <string name="calibration_test_service_unavailable">The display calibration service is unavailable.</string>
-    <string name="calibration_test_hal_unstable">The display did not settle at the requested brightness.</string>
+    <string name="calibration_test_primary_display">Open the test full screen on the phone’s main display</string>
+    <string name="calibration_test_invalid_target">Enter a brightness above zero</string>
+    <string name="calibration_test_service_unavailable">The display calibration service is unavailable</string>
+    <string name="calibration_test_hal_unstable">The display did not settle at the requested brightness</string>
 </resources>

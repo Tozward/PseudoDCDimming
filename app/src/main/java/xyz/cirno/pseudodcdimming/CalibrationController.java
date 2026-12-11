@@ -38,7 +38,7 @@ final class CalibrationController {
         return Float.isFinite(hal) && hal > 0.0f && hal <= 1.0f;
     }
 
-    float windowCandidate() {
+    float candidate() {
         return windowCandidate;
     }
 

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">伪DC调光</string>
-    <string name="no_prefs_message">在LSPosed中启用模块并重新启动应用以保存设置。</string>
+    <string name="no_prefs_message">在LSPosed中启用模块并重新启动应用以保存设置</string>
     <string name="xposed_description">通过软件亮度增益为部分OLED屏幕在低亮度下启用替代（类DC）调制方式。</string>
     <string name="title_activity_settings">模块设置</string>
     <string name="settings_header">设置</string>
@@ -12,13 +12,13 @@
     <string name="hal_brightness_title">硬件亮度</string>
     <string name="gain_title">软件亮度（增益）</string>
     <string name="not_loaded_title">服务未运行</string>
-    <string name="not_loaded_message">在LSPosed中启用模块并重新启动设备。</string>
+    <string name="not_loaded_message">在LSPosed中启用模块并重新启动设备</string>
     <string name="no_prefs_title">无法保存设置</string>
     <string name="version_mismatch_title">服务版本不匹配</string>
-    <string name="version_mismatch_message">重新启动设备以激活更新后的服务。</string>
+    <string name="version_mismatch_message">重新启动设备以激活更新后的服务</string>
     <string name="about_title">关于</string>
     <string name="version_title">版本</string>
     <string name="project_home_title">项目主页</string>
     <string name="gain_applied_twice_title" >修复重复应用的增益</string>
-    <string name="gain_applied_twice_summary" >仅在增益被重复应用时开启。</string>
+    <string name="gain_applied_twice_summary" >一些设备会错误地应用两次增益，我们可以通过发送增益的平方根来绕过这个问题</string>
 </resources>

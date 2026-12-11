@@ -78,6 +78,7 @@ import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.basic.TextButton as MiuixButton
 import top.yukonga.miuix.kmp.basic.TextField as MiuixField
+import top.yukonga.miuix.kmp.basic.TextFieldDefaults as MiuixFieldDefaults
 import top.yukonga.miuix.kmp.basic.TopAppBar as MiuixTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.basic.ArrowRight
@@ -411,8 +412,10 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     MiuixField(percentInput, onInput, modifier = Modifier.fillMaxWidth(), label = inputLabel,
                         keyboardOptions = keyboard, singleLine = true)
-                    MiuixText(precisionHint, modifier = Modifier.padding(start = 12.dp), fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    MiuixText(precisionHint,
+                        modifier = Modifier.padding(horizontal = MiuixFieldDefaults.InsideMargin.width),
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.body2)
                 }
             } else {
                 OutlinedTextField(percentInput, onInput, modifier = Modifier.fillMaxWidth(),
@@ -420,17 +423,19 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
                     keyboardOptions = keyboard, singleLine = true)
             }
             if (saving && saveFailed && state.errorMessage() != 0) {
-                ThemeText(miuix, stringResource(state.errorMessage()), small = true)
+                DialogBodyText(miuix, stringResource(state.errorMessage()))
             }
             if (!saving) {
                 val reading = currentReading
                 val live = if (reading?.available == true) describeReading(reading)
                     else stringResource(if (checkedReading) R.string.reading_unavailable else R.string.loading_summary)
-                ThemeText(miuix, stringResource(R.string.current_measurement, live), small = true)
-                state.lastTest()?.let {
-                    ThemeText(miuix, stringResource(R.string.previous_measurement, describeTest(it)), small = true)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DialogBodyText(miuix, stringResource(R.string.current_measurement, live))
+                    state.lastTest()?.let {
+                        DialogBodyText(miuix, stringResource(R.string.previous_measurement, describeTest(it)))
+                    }
                 }
-                ThemeText(miuix, stringResource(R.string.white_screen_exit_summary), small = true)
+                DialogBodyText(miuix, stringResource(R.string.white_screen_exit_summary))
             }
         }
     }
@@ -456,10 +461,11 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
 }
 
 @Composable
-private fun ThemeText(miuix: Boolean, text: String, small: Boolean) {
-    if (miuix) MiuixText(text, fontSize = if (small) 14.sp else 17.sp,
-        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-    else Text(text, style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
+private fun DialogBodyText(miuix: Boolean, text: String) {
+    if (miuix) MiuixText(text, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        style = MiuixTheme.textStyles.body1)
+    else Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium)
 }
 
 private val percentagePattern = Regex("""\d{0,3}([.,]\d{0,4})?""")

@@ -26,6 +26,10 @@ final class Os4DisplayGate {
     private final Field waitingForDoze;
     private volatile Object controller;
 
+    Object controller() {
+        return controller;
+    }
+
     Os4DisplayGate(Class<?> controllerClass) throws ReflectiveOperationException {
         displayId = Reflect.field(controllerClass, "mDisplayId");
         powerRequest = Reflect.field(controllerClass, "mPowerRequest");
@@ -54,7 +58,17 @@ final class Os4DisplayGate {
                         if (displayId.getInt(target) != Display.DEFAULT_DISPLAY) return chain.proceed();
                         controller = target;
                     }
-                    var result = chain.proceed();
+                    var calibration = service.calibrationBrightnessPass();
+                    Object result;
+                    if (calibration == null) {
+                        result = chain.proceed();
+                    } else {
+                        try {
+                            result = chain.proceed();
+                        } finally {
+                            calibration.leave();
+                        }
+                    }
                     service.onPowerStateUpdated();
                     return result;
                 });

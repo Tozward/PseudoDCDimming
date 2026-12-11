@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="prefs_saved_pending_title">Settings saved, awaiting application</string>
-    <string name="prefs_saved_pending_message">The running module has not confirmed these settings. Save again to retry, or restart to load the saved settings.</string>
+    <string name="prefs_saved_pending_message">The running module has not confirmed these settings. Save again to retry, or restart to load the saved settings</string>
     <string name="approximate_test_result">Approximate match · requested %1$s%% · %2$s</string>
 </resources>

@@ -10,7 +10,7 @@
     <string name="reading_unavailable">无法读取</string>
     <string name="current_measurement">当前回读%1$s</string>
     <string name="previous_measurement">上次测试%1$s</string>
-    <string name="white_screen_exit_summary">返回即可结束测试。</string>
+    <string name="white_screen_exit_summary">返回即可结束测试</string>
     <string name="save_brightness">保存</string>
     <string name="start_white_test">开始测试</string>
     <string name="calibration_readout">硬件亮度%1$s%% · 标定%2$s cd/m² · 驱动等级 (DBV) %3$s</string>

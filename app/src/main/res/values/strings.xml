@@ -13,13 +13,13 @@
     <string name="gain_title">Software brightness (gain)</string>
 
     <string name="not_loaded_title">Service not running</string>
-    <string name="not_loaded_message">Enable this module in LSPosed and restart.</string>
+    <string name="not_loaded_message">Enable this module in LSPosed and restart</string>
 
     <string name="version_mismatch_title">Service version mismatch</string>
-    <string name="version_mismatch_message">Restart the device to activate updated service.</string>
+    <string name="version_mismatch_message">Restart the device to activate updated service</string>
 
     <string name="no_prefs_title">Settings cannot be saved</string>
-    <string name="no_prefs_message">Enable the module in LSPosed and restart this app to save settings.</string>
+    <string name="no_prefs_message">Enable the module in LSPosed and restart this app to save settings</string>
 
     <string name="xposed_description">Enable alternative modulation (likely DC-like) on low brightness for some OLED displays by using software brightness gain.</string>
     <string name="loading_summary" translatable="false">…</string>
@@ -30,5 +30,5 @@
     <string name="project_home_title">Project home</string>
     <string name="project_url" translatable="false">https://github.com/dantmnf/PseudoDCDimming</string>
     <string name="gain_applied_twice_title" >Duplicated gain workaround</string>
-    <string name="gain_applied_twice_summary" >Use only if dimming gain is applied twice.</string>
+    <string name="gain_applied_twice_summary" >Some devices will erroneously apply the gain twice, we can get around this by sending the square root of the gain</string>
 </resources>

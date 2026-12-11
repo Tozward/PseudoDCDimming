@@ -7,6 +7,16 @@ import org.junit.Test;
 
 public class CalibrationControllerTest {
     @Test
+    public void usesTheNativeTargetOnTheFirstPass() {
+        float target = 0.07207f;
+        var controller = new CalibrationController(target);
+        assertEquals(target, controller.candidate(), 0.0f);
+        assertEquals(CalibrationController.Decision.WAIT, controller.observe(true, target, 327, 1));
+        assertEquals(CalibrationController.Decision.MATCH, controller.observe(true, target, 327, 1));
+        assertEquals(target, controller.candidate(), 0.0f);
+    }
+
+    @Test
     public void matchesOnlyAfterTheHalTargetAndDbvHaveSettled() {
         var controller = new CalibrationController(0.07207f);
         assertEquals(CalibrationController.Decision.WAIT, controller.observe(true, 0.06f, 270, -1));
@@ -21,13 +31,13 @@ public class CalibrationControllerTest {
         var controller = new CalibrationController(requestedHal);
         assertEquals(CalibrationController.Decision.CHANGE_TARGET,
                 settle(controller, 0.036442406f, 167));
-        float proportionalWindow = controller.windowCandidate();
+        float proportionalWindow = controller.candidate();
         assertEquals(0.1426f, proportionalWindow, 0.001f);
 
         assertEquals(CalibrationController.Decision.WAIT, controller.observe(true, 0.067f, 313, -1));
         assertEquals(CalibrationController.Decision.CHANGE_TARGET, settle(controller, 0.069f, 313));
-        assertTrue(controller.windowCandidate() > proportionalWindow);
-        assertTrue(controller.windowCandidate() < 0.17f);
+        assertTrue(controller.candidate() > proportionalWindow);
+        assertTrue(controller.candidate() < 0.17f);
         assertEquals(CalibrationController.Decision.MATCH, settle(controller, 0.0721002f, 327));
     }
 
@@ -45,7 +55,7 @@ public class CalibrationControllerTest {
     public void reportsHalAboveFirmwareClampAsUnreachable() {
         var controller = new CalibrationController(0.9f);
         assertEquals(CalibrationController.Decision.CHANGE_TARGET, settle(controller, 0.6f, 2600));
-        assertEquals(1.0f, controller.windowCandidate(), 0.0f);
+        assertEquals(1.0f, controller.candidate(), 0.0f);
         assertEquals(CalibrationController.Decision.UNREACHABLE, settle(controller, 0.6f, 2600));
     }
 
@@ -61,7 +71,7 @@ public class CalibrationControllerTest {
         var controller = new CalibrationController(0.0721f);
         var result = CalibrationController.Decision.CHANGE_TARGET;
         for (int attempt = 0; attempt < 22 && result == CalibrationController.Decision.CHANGE_TARGET; attempt++) {
-            float measured = 0.07f + 0.93f * Math.max(0, controller.windowCandidate() - 0.15f) / 0.85f;
+            float measured = 0.07f + 0.93f * Math.max(0, controller.candidate() - 0.15f) / 0.85f;
             result = settle(controller, measured, Math.round(4095 * measured));
         }
         assertEquals(CalibrationController.Decision.MATCH, result);
@@ -89,10 +99,10 @@ public class CalibrationControllerTest {
     public void confirmsClosestOnFreshReadbackAfterCrossingQuantizedBracket() {
         var controller = new CalibrationController(0.5f);
         long sequence = approachQuantizedBracket(controller);
-        assertEquals(0.5f, controller.windowCandidate(), 0.0f);
+        assertEquals(0.5f, controller.candidate(), 0.0f);
         assertEquals(CalibrationController.Decision.CHANGE_TARGET,
                 settle(controller, 0.507f, 2057, ++sequence));
-        assertTrue(controller.windowCandidate() < 0.5f);
+        assertTrue(controller.candidate() < 0.5f);
 
         for (int i = 0; i < 3; i++) {
             assertEquals(CalibrationController.Decision.WAIT,
@@ -116,10 +126,10 @@ public class CalibrationControllerTest {
 
     private static long approachQuantizedBracket(CalibrationController controller) {
         for (long sequence = 1; sequence <= 24; sequence++) {
-            boolean upper = controller.windowCandidate() >= 0.5f;
+            boolean upper = controller.candidate() >= 0.5f;
             assertEquals(CalibrationController.Decision.CHANGE_TARGET, settle(controller,
                     upper ? 0.507f : 0.498f, upper ? 2057 : 2041, sequence));
-            if (!upper && controller.windowCandidate() == 0.5f) return sequence;
+            if (!upper && controller.candidate() == 0.5f) return sequence;
         }
         throw new AssertionError("Did not select the opposite side for quantization confirmation");
     }
