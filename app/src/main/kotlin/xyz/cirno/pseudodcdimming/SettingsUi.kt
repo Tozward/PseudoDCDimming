@@ -261,11 +261,22 @@ private fun SettingRow(
 @Composable
 private fun ToggleRow(miuix: Boolean, title: String, summary: String?, checked: Boolean, enabled: Boolean,
                       onChange: (Boolean) -> Unit) {
-    Box(Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)) {
-        SettingRow(miuix, title, summary, enabled = enabled) {
-            if (miuix) MiuixSwitch(checked, onCheckedChange = null, enabled = enabled)
-            else Switch(checked, onCheckedChange = null, enabled = enabled)
+    val toggle = Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+    if (miuix) {
+        Box(toggle) {
+            SettingRow(true, title, summary, enabled = enabled) {
+                MiuixSwitch(checked, onCheckedChange = null, enabled = enabled)
+            }
         }
+    } else {
+        ListItem(
+            modifier = toggle,
+            enabled = enabled,
+            supportingContent = summary?.let { @Composable { Text(it) } },
+            trailingContent = { Switch(checked, onCheckedChange = null, enabled = enabled) },
+            verticalAlignment = Alignment.CenterVertically,
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        ) { Text(title) }
     }
 }
 
