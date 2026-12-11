@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace 'xyz.cirno.pseudodcdimming'
-    compileSdk 36
+    compileSdk 37
 
     defaultConfig {
         applicationId "xyz.cirno.pseudodcdimming"
