@@ -81,6 +81,50 @@ public class DimmingPolicyTest {
     }
 
     @Test
+    public void lowersGainBeforeSdrRisesEvenWhenPanelStaysAtFloor() {
+        var previous = DimmingPolicy.adjust(
+                new BacklightRequest(0.02f, 20.0f, 0.08f, 80.0f), PREF, 2.0f, true);
+        var next = DimmingPolicy.adjust(
+                new BacklightRequest(0.06f, 60.0f, 0.06f, 60.0f), PREF, 2.0f, true);
+
+        assertEquals(previous.overrideRequest.backlightLevel, next.overrideRequest.backlightLevel, 0.0f);
+        assertTrue(next.overrideRequest.sdrBacklightLevel > previous.overrideRequest.sdrBacklightLevel);
+        assertTrue(DimmingPolicy.lowerGainBeforeBrightness(previous.overrideRequest, next.overrideRequest,
+                previous.transformGain(), next.transformGain()));
+        assertFalse(DimmingPolicy.lowerGainBeforeBrightness(next.overrideRequest, previous.overrideRequest,
+                next.transformGain(), previous.transformGain()));
+    }
+
+    @Test
+    public void lowersGainBeforeNitsRiseEvenWhenBothLevelsAreUnchanged() {
+        var previous = new BacklightRequest(0.02f, 20.0f, 0.12f, 100.0f);
+        var next = new BacklightRequest(0.02f, 25.0f, 0.12f, 100.0f);
+        assertTrue(DimmingPolicy.lowerGainBeforeBrightness(previous, next, 0.8f, 0.6f));
+        assertFalse(DimmingPolicy.lowerGainBeforeBrightness(previous, next, 0.6f, 0.8f));
+        assertFalse(DimmingPolicy.lowerGainBeforeBrightness(previous, previous, 0.8f, 0.6f));
+        assertTrue(DimmingPolicy.lowerGainBeforeBrightness(BacklightRequest.INVALID, next, 1.0f, 0.6f));
+    }
+
+    @Test
+    public void bypassesHdrBelowFloorAndResumesWhenSdrReturns() {
+        var request = new BacklightRequest(0.02f, 20.0f, 0.02f, 20.0f);
+        var hdr = DimmingPolicy.adjust(request, PREF, 2.0f,
+                DimmingPolicy.allowsContentDimming(true, false));
+        var gallery = DimmingPolicy.adjust(request, PREF, 2.0f,
+                DimmingPolicy.allowsContentDimming(false, true));
+        var sdr = DimmingPolicy.adjust(request, PREF, 2.0f,
+                DimmingPolicy.allowsContentDimming(false, false));
+
+        assertSame(request, hdr.overrideRequest);
+        assertEquals(1.0f, hdr.transformGain(), 0.0f);
+        assertSame(request, gallery.overrideRequest);
+        assertEquals(1.0f, gallery.transformGain(), 0.0f);
+        assertFalse(hdr.matches(request, PREF, true));
+        assertEquals(PREF.minimumOverrideBacklightLevel, sdr.overrideRequest.backlightLevel, 0.0f);
+        assertEquals(0.2f, sdr.transformGain(), 0.0f);
+    }
+
+    @Test
     public void leavesDistinctSdrBrightnessAndInvalidPanelValuesAlone() {
         var hdr = new BacklightRequest(0.01f, 10.0f, 0.08f, 80.0f);
         var result = DimmingPolicy.adjust(hdr, PREF, 2.0f, true);

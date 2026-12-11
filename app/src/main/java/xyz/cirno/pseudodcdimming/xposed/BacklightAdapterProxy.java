@@ -19,6 +19,7 @@ final class BacklightAdapterProxy {
     private final Field requestedState;
     private final Field committedState;
     private volatile Replay lastRequest;
+    private volatile boolean hasHdrLayers;
 
     BacklightAdapterProxy(Object adapter, Object displayDevice, IBinder token, long physicalId,
                           Method setBacklightMethod, Field requestedState, Field committedState) {
@@ -41,6 +42,16 @@ final class BacklightAdapterProxy {
 
     boolean isDisplay(long candidateId) {
         return physicalId == candidateId;
+    }
+
+    boolean hasHdrLayers() {
+        return hasHdrLayers;
+    }
+
+    boolean updateHdrLayers(boolean present) {
+        if (hasHdrLayers == present) return false;
+        hasHdrLayers = present;
+        return true;
     }
 
     boolean isScreenOn() {

@@ -27,6 +27,24 @@ final class DimmingPolicy {
         return Float.isFinite(level) && level >= 0.0f && level <= 1.0f;
     }
 
+    static boolean lowerGainBeforeBrightness(BacklightRequest previous, BacklightRequest next,
+                                             float appliedGain, float targetGain) {
+        return targetGain < appliedGain
+                && (brightnessRises(previous.backlightLevel, next.backlightLevel)
+                    || brightnessRises(previous.sdrBacklightLevel, next.sdrBacklightLevel)
+                    || brightnessRises(previous.backlightNits, next.backlightNits)
+                    || brightnessRises(previous.sdrBacklightNits, next.sdrBacklightNits));
+    }
+
+    private static boolean brightnessRises(float previous, float next) {
+        return Float.isFinite(next) && next >= 0.0f
+                && (!Float.isFinite(previous) || previous < 0.0f || next > previous);
+    }
+
+    static boolean allowsContentDimming(boolean hasHdrLayers, boolean galleryHdrBoost) {
+        return !hasHdrLayers && !galleryHdrBoost;
+    }
+
     static BacklightOverrideState adjust(BacklightRequest request,
                                          BacklightOverridePreferenceLocal preference,
                                          float deviceMinimumNits, boolean canDim) {

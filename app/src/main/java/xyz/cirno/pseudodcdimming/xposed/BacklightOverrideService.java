@@ -57,7 +57,7 @@ public class BacklightOverrideService {
 
     private volatile DisplayTransformManagerProxy transformManager;
     private volatile boolean gainLayerOccupied;
-    private float appliedGain = 1.0f;
+    private volatile float appliedGain = 1.0f;
     private float[] reusableGainMatrix;
 
     BacklightOverrideService(ClassLoader classLoader, Handler displayHandler,
@@ -146,7 +146,13 @@ public class BacklightOverrideService {
         if (refreshDisplay) scheduleReplay();
     }
 
-    private void scheduleReplay() {
+    boolean onHdrLayersChanged(IBinder token, int layerCount) {
+        var current = adapter;
+        return current != null && current.isDisplay(token)
+                && current.updateHdrLayers(layerCount > 0) && preference.enabled;
+    }
+
+    void scheduleReplay() {
         var current = adapter;
         if (displayHandler == null || current == null || !current.hasRequestToReplay()) return;
         if (replayScheduled.compareAndSet(false, true) && !displayHandler.post(replayPreference)) {
@@ -161,8 +167,10 @@ public class BacklightOverrideService {
         var current = adapter;
         if (current == null || !canDimDisplay(current)) return;
         var latest = last;
-        if (state.active() == null && latest.dimmingAllowed
-                && latest.effectivePreference == preference) return;
+        boolean matchesContent = current.hasHdrLayers()
+                ? latest.overrideRequest == latest.request && appliedGain == 1.0f
+                : latest.dimmingAllowed;
+        if (state.active() == null && matchesContent && latest.effectivePreference == preference) return;
         replayForState(current, state);
     }
 
@@ -194,17 +202,23 @@ public class BacklightOverrideService {
         return last;
     }
 
+    float appliedGain() {
+        return appliedGain;
+    }
+
     CalibrationState calibrationState() {
         return calibration;
     }
 
     BacklightOverrideState calculate(BacklightAdapterProxy current, CalibrationState calibrationAtEntry,
-                                     float sdrLevel, float sdrNits, float level, float nits) {
+                                     float sdrLevel, float sdrNits, float level, float nits,
+                                     boolean galleryHdrBoost) {
         var previous = last;
         var request = previous.request.matches(sdrLevel, sdrNits, level, nits)
                 ? previous.request : new BacklightRequest(sdrLevel, sdrNits, level, nits);
         var pref = preference;
         boolean canDim = calibrationAtEntry.active() == null && DimmingPolicy.isValidLevel(level)
+                && DimmingPolicy.allowsContentDimming(current.hasHdrLayers(), galleryHdrBoost)
                 && canDimDisplay(current);
         if (previous.matches(request, pref, canDim)) return previous;
         var config = displayConfig;
@@ -216,6 +230,7 @@ public class BacklightOverrideService {
                          BacklightOverrideState state, boolean galleryHdrBoost) {
         boolean changed;
         boolean replayForActiveCalibration;
+        boolean replayForHdr;
         synchronized (this) {
             if (adapter != current) return;
             var currentCalibration = calibration;
@@ -227,7 +242,8 @@ public class BacklightOverrideService {
                     ? displayAdmission(current) : 0;
             boolean ready = (admission & Os4DisplayGate.READY) != 0;
             boolean unmodified = state.overrideRequest == state.request;
-            if (ready && activeSession == null) {
+            replayForHdr = ready && current.hasHdrLayers() && !unmodified;
+            if (ready && activeSession == null && !replayForHdr) {
                 setTransformGain(state.transformGain());
             } else if (unmodified) {
                 // Clear only after the panel has received unmodified brightness.
@@ -248,7 +264,7 @@ public class BacklightOverrideService {
                 calibration = new CalibrationState(null, null);
             }
         }
-        if (replayForActiveCalibration) scheduleReplay();
+        if (replayForActiveCalibration || replayForHdr) scheduleReplay();
         if (changed) scheduleCallback();
     }
 
@@ -429,7 +445,13 @@ public class BacklightOverrideService {
     }
 
     synchronized boolean setDimmingGain(BacklightAdapterProxy current, float gain) {
-        return (gain == 1.0f || (calibration.active() == null && canDimDisplay(current))) && setTransformGain(gain);
+        return adapter == current && (gain == 1.0f
+                || (calibration.active() == null && !current.hasHdrLayers() && canDimDisplay(current)))
+                && setTransformGain(gain);
+    }
+
+    synchronized void restoreDimmingGain(BacklightAdapterProxy current, float attempted, float previous) {
+        if (appliedGain == attempted) setDimmingGain(current, previous);
     }
 
     synchronized boolean setTransformGain(float gain) {

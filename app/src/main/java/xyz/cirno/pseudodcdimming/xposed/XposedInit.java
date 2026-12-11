@@ -66,7 +66,10 @@ public class XposedInit extends XposedModule {
         var displayGate = hyperOs4 ? new Os4DisplayGate(controllerClass) : null;
         var service = new BacklightOverrideService(loader, findDisplayHandler(loader), displayGate, preference);
         boolean separateDozeBrightness = displayGate != null && hookDozeBrightness(loader, service);
-        if (displayGate != null) displayGate.observe(this, controllerClass, service);
+        if (displayGate != null) {
+            displayGate.observe(this, controllerClass, service);
+            hookHdrLayers(loader, service);
+        }
         hookDisplayDevice(loader, localDisplayAdapter, localDisplayDevice, hookTarget, service);
         hookPowerMode(surfaceControlProxy, separateDozeBrightness, service);
         hookBacklight(hookTarget, service);
@@ -120,6 +123,26 @@ public class XposedInit extends XposedModule {
         });
     }
 
+    private void hookHdrLayers(ClassLoader loader, BacklightOverrideService service) {
+        try {
+            // Reuse the platform listener before HBM applies its screen-coverage threshold.
+            var listener = Reflect.type(loader,
+                    "com.android.server.display.HighBrightnessModeController$HdrListener");
+            install(Reflect.method(listener, "onHdrInfoChanged", IBinder.class,
+                    int.class, int.class, int.class, int.class, float.class), chain -> {
+                boolean changed = service.onHdrLayersChanged((IBinder) chain.getArg(0), (int) chain.getArg(1));
+                try {
+                    return chain.proceed();
+                } finally {
+                    if (changed) service.scheduleReplay();
+                }
+            });
+            log(Log.INFO, TAG, "Observing visible HDR layers on the internal display");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            log(Log.WARN, TAG, "HDR layer callback unavailable, using the vendor brightness flag", e);
+        }
+    }
+
     private void hookBacklight(Method method, BacklightOverrideService service) {
         boolean hasVendorArgument = method.getParameterCount() == 5;
         install(method, chain -> {
@@ -127,21 +150,23 @@ public class XposedInit extends XposedModule {
             if (adapter == null) return chain.proceed();
             var calibration = service.calibrationState();
             if (service.isObsoleteReplay(calibration)) return null;
+            boolean vendorArgument = hasVendorArgument && (boolean) chain.getArg(4);
             var update = service.calculate(adapter, calibration, (float) chain.getArg(0), (float) chain.getArg(1),
-                    (float) chain.getArg(2), (float) chain.getArg(3));
+                    (float) chain.getArg(2), (float) chain.getArg(3), vendorArgument);
+            float previousGain = 1.0f;
             boolean gainSetEarly = false;
             if (update.gain < 1.0f) {
+                previousGain = service.appliedGain();
                 var previous = service.lastUpdate().overrideRequest;
-                boolean gainBeforeBacklight = update.overrideRequest.backlightLevel > previous.backlightLevel
-                        || !DimmingPolicy.isValidLevel(previous.backlightLevel);
-                if (!service.hasGainControl()
+                boolean gainBeforeBacklight = DimmingPolicy.lowerGainBeforeBrightness(previous,
+                        update.overrideRequest, previousGain, update.transformGain());
+                if (adapter.hasHdrLayers() || !service.hasGainControl()
                         || (gainBeforeBacklight && !service.setDimmingGain(adapter, update.transformGain()))) {
                     update = BacklightOverrideState.unchanged(update.request, update.effectivePreference, false);
                 } else {
                     gainSetEarly = gainBeforeBacklight;
                 }
             }
-            boolean vendorArgument = hasVendorArgument && (boolean) chain.getArg(4);
             Object result;
             try {
                 if (update.overrideRequest == update.request) {
@@ -157,7 +182,7 @@ public class XposedInit extends XposedModule {
                     result = chain.proceed(args);
                 }
             } catch (Throwable failure) {
-                if (gainSetEarly) service.setDimmingGain(adapter, service.lastUpdate().transformGain());
+                if (gainSetEarly) service.restoreDimmingGain(adapter, update.transformGain(), previousGain);
                 throw failure;
             }
             service.finishBacklight(adapter, calibration, update, vendorArgument);
