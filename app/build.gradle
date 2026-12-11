@@ -18,7 +18,7 @@ android {
         targetSdk 33
         // Keep the community version code so this test rollout can be reverted in place.
         versionCode 7
-        versionName "1.5.3"
+        versionName "1.5.4"
         resValue "string", "app_version_name", versionName
     }
 

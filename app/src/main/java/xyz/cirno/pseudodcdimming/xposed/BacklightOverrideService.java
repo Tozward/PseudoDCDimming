@@ -2,6 +2,8 @@ package xyz.cirno.pseudodcdimming.xposed;
 
 import android.os.Binder;
 import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
@@ -16,6 +18,9 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import xyz.cirno.pseudodcdimming.BacklightOverridePreference;
 import xyz.cirno.pseudodcdimming.BacklightRequest;
@@ -26,28 +31,34 @@ import xyz.cirno.pseudodcdimming.IBacklightOverrideStateListener;
 public class BacklightOverrideService {
     private static final String TAG = "BacklightOverrideService";
     private static final long CALIBRATION_RESTORE_DELAY_MS = 120;
+    private static final int MAX_REPAIRS = 2;
+    private static final long NO_CLEAR = -1;
     private static final CalibrationState NO_CALIBRATION = new CalibrationState(null, null);
     // Adjacent to Android's invert-colors layer (300), without taking ownership of it.
     private static final int GAIN_LAYER = 299;
 
     private final ClassLoader systemServerClassLoader;
-    private final Handler displayHandler;
     private final Os4DisplayGate displayGate;
     private final BacklightOverridePreference initialPreference;
-    private boolean wasDisplayReady;
+    private final ReentrantLock transformLock = new ReentrantLock();
+    private final BacklightOrder order = new BacklightOrder();
     public final IBacklightOverrideService binderService = new BinderService();
     private final Runnable replayPreference = this::reapplyPreference;
     private final AtomicBoolean replayScheduled = new AtomicBoolean();
+    private final AtomicLong workVersion = new AtomicLong();
+    private final AtomicLong clearGainAtPowerEpoch = new AtomicLong(NO_CLEAR);
+    private final AtomicInteger repairBudget = new AtomicInteger();
+    private final ThreadLocal<ReplayContext> replayContext = new ThreadLocal<>();
     private final Set<Integer> authorizedClientUids = ConcurrentHashMap.newKeySet();
 
-    private volatile CalibrationState calibration = NO_CALIBRATION;
-    private volatile CalibrationState replayingCalibration;
-
+    private volatile Handler replayHandler;
+    private volatile long checkedWorkVersion;
+    private final AtomicReference<CalibrationState> calibration = new AtomicReference<>(NO_CALIBRATION);
     private volatile BacklightAdapterProxy adapter;
     private volatile DisplayDeviceConfigProxy displayConfig;
     private volatile BacklightOverridePreferenceLocal preference = BacklightOverridePreferenceLocal.DEFAULT;
-    private volatile BacklightOverrideState last = BacklightOverrideState.INVALID;
-    private final AtomicInteger powerModeChanges = new AtomicInteger();
+    private final AtomicReference<Published> last = new AtomicReference<>(new Published(
+            BacklightOverrideState.INVALID, -1, -1, false, null, NO_CALIBRATION));
     private final ThreadPoolExecutor callbackExecutor =
             new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private final CopyOnWriteArrayList<IBacklightOverrideStateListener> callbacks =
@@ -58,22 +69,32 @@ public class BacklightOverrideService {
     private volatile DisplayTransformManagerProxy transformManager;
     private volatile boolean gainLayerOccupied;
     private volatile float appliedGain = 1.0f;
+    private volatile boolean gainKnown = true;
+    private long gainWriteToken;
     private float[] reusableGainMatrix;
 
-    BacklightOverrideService(ClassLoader classLoader, Handler displayHandler,
-                             Os4DisplayGate displayGate, BacklightOverridePreference initialPreference) {
+    BacklightOverrideService(ClassLoader classLoader, Os4DisplayGate displayGate,
+                             BacklightOverridePreference initialPreference) {
         systemServerClassLoader = classLoader;
-        this.displayHandler = displayHandler;
         this.displayGate = displayGate;
         this.initialPreference = initialPreference;
+        var thread = new HandlerThread("PseudoDcReplay") {
+            @Override
+            protected void onLooperPrepared() {
+                replayHandler = new Handler(Looper.myLooper());
+                queuePendingWork();
+            }
+        };
+        thread.start();
     }
 
     void attachDisplay(BacklightAdapterProxy adapter, DisplayDeviceConfigProxy config) {
         var persisted = displayConfig == null ? initialPreference : getPreferenceForBinder();
+        order.invalidatePower();
         displayConfig = config;
-        last = BacklightOverrideState.INVALID;
+        last.set(new Published(BacklightOverrideState.INVALID, -1, -1, false, null, NO_CALIBRATION));
         this.adapter = adapter;
-        invalidateCalibrationReading();
+        scheduleReplay();
         if (persisted != null) {
             if (!DimmingPolicy.isValidLevel(persisted.minimumOverrideBacklightLevel)) {
                 persisted.minimumOverrideBacklightLevel = 0.0f;
@@ -88,12 +109,8 @@ public class BacklightOverrideService {
         return current != null && current.isAdapter(backlightAdapter) ? current : null;
     }
 
-    private boolean isStableOn(BacklightAdapterProxy current) {
-        return adapter == current && powerModeChanges.get() == 0 && current.isScreenOn();
-    }
-
     private int displayAdmission(BacklightAdapterProxy current) {
-        if (!isStableOn(current)) return 0;
+        if (adapter != current || !order.powerStable() || !current.isScreenOn()) return 0;
         return displayGate == null ? Os4DisplayGate.FULLY_READY : displayGate.admission();
     }
 
@@ -102,37 +119,42 @@ public class BacklightOverrideService {
     }
 
     void onPowerStateUpdated() {
-        boolean ready = (displayGate.admission() & Os4DisplayGate.READY) != 0;
-        if (ready && !wasDisplayReady && (preference.enabled || calibration.active() != null)) {
-            scheduleReplay();
-        }
-        wasDisplayReady = ready;
+        queuePendingWork();
     }
 
-    boolean beginPowerModeChange(IBinder token, boolean clearBefore) {
+    void onDisplayCommitted(Object device) {
         var current = adapter;
-        if (current == null || !current.isDisplay(token)) return false;
-        powerModeChanges.incrementAndGet();
-        current.forget();
-        invalidateCalibrationReading();
-        if (clearBefore) setTransformGain(1.0f);
-        return true;
+        if (current != null && current.isDevice(device)) queuePendingWork();
     }
 
-    void endPowerModeChange(boolean clearAfter) {
-        try {
-            if (clearAfter) setTransformGain(1.0f);
-        } finally {
-            powerModeChanges.decrementAndGet();
-        }
-    }
-
-    void onDozeBrightnessApplied(long physicalId) {
+    long beginPowerModeChange(IBinder token) {
         var current = adapter;
-        if (current != null && current.isDisplay(physicalId) && !canDimDisplay(current)) {
-            invalidateCalibrationReading();
-            setTransformGain(1.0f);
-        }
+        if (current == null || !current.isDisplay(token)) return -1;
+        return order.beginPowerChange();
+    }
+
+    void endPowerModeChange(long power, boolean clearAfter) {
+        if (clearAfter) requestGainClear(power);
+        order.endPowerChange();
+        scheduleReplay();
+    }
+
+    long powerEpoch() {
+        return order.powerEpoch();
+    }
+
+    void onDozeBrightnessApplied(long physicalId, long entryPower) {
+        var current = adapter;
+        if (current == null || !current.isDisplay(physicalId)
+                || entryPower != order.powerEpoch() || canDimDisplay(current)) return;
+        long power = order.invalidatePower(entryPower);
+        if (power < 0) return;
+        requestGainClear(power);
+        scheduleReplay();
+    }
+
+    private void requestGainClear(long power) {
+        clearGainAtPowerEpoch.accumulateAndGet(power, Math::max);
     }
 
     private void setPreference(BacklightOverridePreference pref, boolean refreshDisplay) {
@@ -153,40 +175,118 @@ public class BacklightOverrideService {
     }
 
     void scheduleReplay() {
-        var current = adapter;
-        if (displayHandler == null || current == null || !current.hasRequestToReplay()) return;
-        if (replayScheduled.compareAndSet(false, true) && !displayHandler.post(replayPreference)) {
+        workVersion.incrementAndGet();
+        queuePendingWork();
+    }
+
+    private void queuePendingWork() {
+        var handler = replayHandler;
+        if (handler == null || (workVersion.get() == checkedWorkVersion
+                && clearGainAtPowerEpoch.get() == NO_CLEAR)) return;
+        if (replayScheduled.compareAndSet(false, true) && !handler.post(replayPreference)) {
             replayScheduled.set(false);
         }
     }
 
     private void reapplyPreference() {
         replayScheduled.set(false);
-        var state = calibration;
-        if (state.restoring() != null) return;
+        long version = workVersion.get();
         var current = adapter;
-        if (current == null || !canDimDisplay(current)) return;
-        var latest = last;
-        boolean matchesContent = current.hasHdrLayers()
-                ? latest.overrideRequest == latest.request && appliedGain == 1.0f
-                : latest.dimmingAllowed;
-        if (state.active() == null && matchesContent && latest.effectivePreference == preference) return;
-        replayForState(current, state);
-    }
+        if (current == null) return;
+        clearGainIfPending(current);
+        if (checkedWorkVersion == version || !canDimDisplay(current)) return;
+        var state = calibration.get();
+        if (state.restoring() != null) return;
+        var applied = last.get();
+        var request = applied.original();
+        if (request == null || !order.permitsReplay(request.sequence(), request.powerEpoch())) return;
 
-    private void replayForState(BacklightAdapterProxy current, CalibrationState state) {
-        if (calibration != state) return;
-        replayingCalibration = state;
-        try {
-            current.reapplyLatestRequest();
-        } finally {
-            replayingCalibration = null;
+        int repairs = repairBudget.getAndSet(0);
+        if ((repairs == 0 && state.active() == null && alreadyApplied(applied, current, request))
+                || replayForState(current, request, state, repairs == 0 ? MAX_REPAIRS : repairs - 1)) {
+            checkedWorkVersion = version;
+        } else if (repairs > 0) {
+            repairBudget.accumulateAndGet(repairs, Math::max);
         }
     }
 
-    boolean isObsoleteReplay(CalibrationState state) {
-        var replay = replayingCalibration;
-        return replay != null && replay != state && displayHandler.getLooper().isCurrentThread();
+    private boolean alreadyApplied(Published applied, BacklightAdapterProxy current,
+                                   BacklightAdapterProxy.Replay request) {
+        var latest = applied.state();
+        boolean hdr = !DimmingPolicy.allowsContentDimming(current.hasHdrLayers(), request.galleryHdrBoost());
+        return applied.complete() && applied.sequence() == request.sequence()
+                && applied.power() == request.powerEpoch()
+                && latest.effectivePreference == preference && hdr != latest.dimmingAllowed
+                && gainKnown && appliedGain == latest.transformGain();
+    }
+
+    private boolean replayForState(BacklightAdapterProxy current, BacklightAdapterProxy.Replay request,
+                                   CalibrationState state, int repairsLeft) {
+        var replay = new ReplayContext(current, request, state, repairsLeft);
+        if (!allowReplay(replay)) return false;
+        replayContext.set(replay);
+        try {
+            current.replay(request);
+            return true;
+        } finally {
+            replayContext.remove();
+        }
+    }
+
+    ReplayContext currentReplay() {
+        return replayContext.get();
+    }
+
+    boolean allowReplay(ReplayContext replay) {
+        return adapter == replay.adapter() && calibration.get() == replay.calibration()
+                && last.get().original() == replay.request()
+                && order.permitsReplay(replay.request().sequence(), replay.request().powerEpoch())
+                && canDimDisplay(replay.adapter());
+    }
+
+    private boolean currentCall(BacklightAdapterProxy current, long sequence, long power,
+                                ReplayContext replay) {
+        return adapter == current && order.current(sequence, power)
+                && (replay == null || (calibration.get() == replay.calibration()
+                        && last.get().original() == replay.request()
+                        && order.permitsReplay(sequence, power)));
+    }
+
+    long beginSystemCall() {
+        return order.beginSystemCall();
+    }
+
+    void endSystemCall() {
+        if (order.endSystemCall()) queuePendingWork();
+    }
+
+    void reconcile(ReplayContext replay, long power) {
+        if (order.powerEpoch() != power || gainLayerOccupied) return;
+        int retries = replay == null ? MAX_REPAIRS : replay.repairsLeft();
+        if (retries > 0) {
+            repairBudget.accumulateAndGet(retries, Math::max);
+            scheduleReplay();
+        }
+    }
+
+    private void clearGainIfPending(BacklightAdapterProxy current) {
+        long power = clearGainAtPowerEpoch.get();
+        if (power == NO_CLEAR || !order.powerStable()) return;
+        if (power != order.powerEpoch() || canDimDisplay(current)) {
+            clearGainAtPowerEpoch.compareAndSet(power, NO_CLEAR);
+            return;
+        }
+        if (!transformLock.tryLock()) return;
+        try {
+            if (clearGainAtPowerEpoch.compareAndSet(power, NO_CLEAR)
+                    && adapter == current && order.powerStable() && order.powerEpoch() == power
+                    && !canDimDisplay(current)) {
+                boolean sent = sendGainLocked(1.0f);
+                recordGainLocked(1.0f, sent && order.powerEpoch() == power);
+            }
+        } finally {
+            unlockTransform();
+        }
     }
 
     private BacklightOverridePreference getPreferenceForBinder() {
@@ -198,22 +298,24 @@ public class BacklightOverrideService {
         return result;
     }
 
-    BacklightOverrideState lastUpdate() {
-        return last;
+    BacklightRequest previousBrightness(long power) {
+        var applied = last.get();
+        return applied.power() == power && applied.complete()
+                ? applied.state().overrideRequest : BacklightRequest.INVALID;
     }
 
     float appliedGain() {
-        return appliedGain;
+        return gainKnown ? appliedGain : 1.0f;
     }
 
     CalibrationState calibrationState() {
-        return calibration;
+        return calibration.get();
     }
 
     BacklightOverrideState calculate(BacklightAdapterProxy current, CalibrationState calibrationAtEntry,
                                      float sdrLevel, float sdrNits, float level, float nits,
                                      boolean galleryHdrBoost) {
-        var previous = last;
+        var previous = last.get().state();
         var request = previous.request.matches(sdrLevel, sdrNits, level, nits)
                 ? previous.request : new BacklightRequest(sdrLevel, sdrNits, level, nits);
         var pref = preference;
@@ -226,117 +328,100 @@ public class BacklightOverrideService {
                 : config.minimumBacklightNits, canDim);
     }
 
-    void finishBacklight(BacklightAdapterProxy current, CalibrationState calibrationAtEntry,
-                         BacklightOverrideState state, boolean galleryHdrBoost) {
-        boolean changed;
-        boolean replayForActiveCalibration;
-        boolean replayForHdr;
-        synchronized (this) {
-            if (adapter != current) return;
-            var currentCalibration = calibration;
-            var activeSession = currentCalibration.active();
-            boolean calibrationUnchanged = calibrationAtEntry == currentCalibration;
-            replayForActiveCalibration = activeSession != null && !calibrationUnchanged
-                    && calibrationAtEntry.active() == null;
-            int admission = DimmingPolicy.isValidLevel(state.request.backlightLevel)
-                    ? displayAdmission(current) : 0;
-            boolean ready = (admission & Os4DisplayGate.READY) != 0;
-            boolean unmodified = state.overrideRequest == state.request;
-            replayForHdr = ready && current.hasHdrLayers() && !unmodified;
-            if (ready && activeSession == null && !replayForHdr) {
-                setTransformGain(state.transformGain());
-            } else if (unmodified) {
-                // Clear only after the panel has received unmodified brightness.
-                setTransformGain(1.0f);
-            }
-            if ((admission & Os4DisplayGate.NORMAL_REQUEST) != 0) {
-                current.remember(state.request, galleryHdrBoost);
-            } else {
-                current.forget();
-            }
-            if (activeSession != null) {
-                activeSession.reading = calibrationUnchanged && ready && unmodified
-                        && appliedGain == 1.0f ? state.overrideRequest : BacklightRequest.INVALID;
-            }
-            changed = last != state;
-            if (changed) last = state;
-            if (ready && calibrationUnchanged && currentCalibration.restoring() != null) {
-                calibration = new CalibrationState(null, null);
-            }
+    void finishBacklight(BacklightAdapterProxy current, CalibrationState atEntry,
+                         BacklightOverrideState state, boolean galleryHdrBoost, boolean needsRetry,
+                         long sequence, long power, ReplayContext replay) {
+        boolean unmodified = state.overrideRequest == state.request;
+        int admission = DimmingPolicy.isValidLevel(state.request.backlightLevel) ? displayAdmission(current) : 0;
+        boolean ready = (admission & Os4DisplayGate.READY) != 0;
+        var observedCalibration = calibration.get();
+        boolean defer = !unmodified && (!ready || observedCalibration.active() != null || current.hasHdrLayers());
+        long gainToken = -1;
+        if (!defer && currentCall(current, sequence, power, replay)) {
+            gainToken = commitGain(current, sequence, power, replay, unmodified ? 1.0f : state.transformGain());
         }
-        if (replayForActiveCalibration || replayForHdr) scheduleReplay();
-        if (changed) scheduleCallback();
+        boolean complete = gainToken >= 0 && !needsRetry
+                && atEntry == observedCalibration && state.effectivePreference == preference;
+        var previous = last.get();
+        var original = replay == null
+                ? ((admission & Os4DisplayGate.NORMAL_REQUEST) == 0 ? null
+                   : new BacklightAdapterProxy.Replay(state.request, galleryHdrBoost, sequence, power))
+                : replay.request();
+        var next = new Published(state, sequence, power, complete, original, atEntry);
+        if (!currentCall(current, sequence, power, replay) || !last.compareAndSet(previous, next)) {
+            reconcile(replay, power);
+            return;
+        }
+        if (ready && complete && atEntry.restoring() != null) {
+            calibration.compareAndSet(atEntry, NO_CALIBRATION);
+        }
+        if (ready && !complete) reconcile(replay, power);
+        if (previous.state() != state || previous.complete() != complete) scheduleCallback();
     }
+
+    private record Published(BacklightOverrideState state, long sequence, long power, boolean complete,
+                             BacklightAdapterProxy.Replay original, CalibrationState calibration) {}
+
+    record ReplayContext(BacklightAdapterProxy adapter, BacklightAdapterProxy.Replay request,
+                         CalibrationState calibration, int repairsLeft) {}
+
+    record GainWrite(long token, float previousGain) {}
 
     void authorizeClient(int uid) {
         authorizedClientUids.add(uid);
     }
 
     private boolean beginCalibration(IBinder owner, int uid) {
-        if (owner == null || displayHandler == null) return false;
-        synchronized (this) {
-            if (adapter == null) return false;
-            var current = calibration.active();
-            if (current != null) return current.uid == uid && current.owner.equals(owner);
-            var session = new CalibrationSession(owner, uid);
-            try {
-                owner.linkToDeath(session, 0);
-            } catch (RemoteException e) {
+        if (owner == null || replayHandler == null || adapter == null) return false;
+        var before = calibration.get();
+        var active = before.active();
+        if (active != null) return active.uid == uid && active.owner.equals(owner);
+        var session = new CalibrationSession(owner, uid);
+        try {
+            owner.linkToDeath(session, 0);
+        } catch (RemoteException e) {
+            return false;
+        }
+        if (!session.dead && calibration.compareAndSet(before, new CalibrationState(session, null))) {
+            if (session.dead) {
+                endCalibration(session, false);
                 return false;
             }
-            var restoring = calibration.restoring();
-            if (restoring != null) displayHandler.removeCallbacks(restoring);
-            calibration = new CalibrationState(session, null);
+            scheduleReplay();
+            return true;
         }
-        scheduleReplay();
-        return true;
+        unlinkCalibration(session);
+        active = calibration.get().active();
+        return active != null && active.uid == uid && active.owner.equals(owner);
+    }
+
+    private void unlinkCalibration(CalibrationSession session) {
+        try {
+            session.owner.unlinkToDeath(session, 0);
+        } catch (NoSuchElementException ignored) {
+            // The owner may already be dead.
+        }
     }
 
     private void endCalibration(CalibrationSession session, boolean unlink) {
-        synchronized (this) {
-            if (calibration.active() != session) return;
-            calibration = new CalibrationState(null, session);
-            // Let WindowManager restore the window's brightness before we fall back to replay.
-            if (!displayHandler.postDelayed(session, CALIBRATION_RESTORE_DELAY_MS)) {
-                calibration = new CalibrationState(null, null);
-            }
+        var before = calibration.get();
+        if (before.active() != session
+                || !calibration.compareAndSet(before, new CalibrationState(null, session))) return;
+        // Give WindowManager the first chance to restore the previous window's brightness.
+        if (!replayHandler.postDelayed(session, CALIBRATION_RESTORE_DELAY_MS)) {
+            restoreAfterCalibration(session);
         }
-        if (unlink) {
-            try {
-                session.owner.unlinkToDeath(session, 0);
-            } catch (NoSuchElementException ignored) {
-                // The owner may already be dead.
-            }
-        }
+        if (unlink) unlinkCalibration(session);
     }
 
     private void restoreAfterCalibration(CalibrationSession session) {
-        var state = calibration;
-        if (state.restoring() != session) return;
-        try {
-            var current = adapter;
-            if (current == null || !canDimDisplay(current)) return;
-            var latest = last;
-            if (latest.dimmingAllowed && latest.effectivePreference == preference) return;
-            replayForState(current, state);
-        } finally {
-            synchronized (this) {
-                if (calibration == state) calibration = new CalibrationState(null, null);
-            }
-        }
-    }
-
-    private void invalidateCalibrationReading() {
-        if (calibration.active() == null) return;
-        synchronized (this) {
-            var session = calibration.active();
-            if (session != null) session.reading = BacklightRequest.INVALID;
-        }
+        var before = calibration.get();
+        if (before.restoring() == session && calibration.compareAndSet(before, NO_CALIBRATION)) scheduleReplay();
     }
 
     private CalibrationReading readCalibration(int uid) {
         var current = adapter;
-        var session = calibration;
+        var session = calibration.get();
         var request = acceptedCalibrationRequest(current, session, uid);
         var reading = new CalibrationReading();
         reading.halBrightness = Float.NaN;
@@ -355,13 +440,16 @@ public class BacklightOverrideService {
         return reading;
     }
 
-    private synchronized BacklightRequest acceptedCalibrationRequest(
+    private BacklightRequest acceptedCalibrationRequest(
             BacklightAdapterProxy current, CalibrationState state, int uid) {
+        if (current == null || !canDimDisplay(current)) return null;
         var active = state.active();
-        if (current == null || state != calibration || !current.hasRequestToReplay()
-                || !canDimDisplay(current) || (active != null && active.uid != uid)) return null;
-
-        var request = active == null ? last.overrideRequest : active.reading;
+        var applied = last.get();
+        if (adapter != current || state != calibration.get() || applied.original() == null
+                || !applied.complete() || !order.current(applied.sequence(), applied.power())
+                || (active != null && (active.uid != uid || applied.calibration() != state
+                        || applied.state().overrideRequest != applied.state().request))) return null;
+        var request = applied.state().overrideRequest;
         return DimmingPolicy.isValidLevel(request.sdrBacklightLevel)
                 && Float.isFinite(request.sdrBacklightNits) && request.sdrBacklightNits >= 0.0f
                 ? request : null;
@@ -372,7 +460,7 @@ public class BacklightOverrideService {
     private final class CalibrationSession implements IBinder.DeathRecipient, Runnable {
         private final IBinder owner;
         private final int uid;
-        private BacklightRequest reading = BacklightRequest.INVALID;
+        private volatile boolean dead;
 
         private CalibrationSession(IBinder owner, int uid) {
             this.owner = owner;
@@ -381,6 +469,7 @@ public class BacklightOverrideService {
 
         @Override
         public void binderDied() {
+            dead = true;
             endCalibration(this, false);
         }
 
@@ -399,7 +488,7 @@ public class BacklightOverrideService {
 
     private void dispatchLatest() {
         callbackPending.set(false);
-        var state = last;
+        var state = last.get().state();
         try {
             for (var listener : callbacks) {
                 try {
@@ -414,11 +503,7 @@ public class BacklightOverrideService {
         }
     }
 
-    boolean hasGainControl() {
-        return transformManager != null || (!gainLayerOccupied && findGainControl());
-    }
-
-    private synchronized boolean findGainControl() {
+    private boolean hasGainControlLocked() {
         if (gainLayerOccupied) return false;
         if (transformManager == null) {
             try {
@@ -444,19 +529,74 @@ public class BacklightOverrideService {
         return true;
     }
 
-    synchronized boolean setDimmingGain(BacklightAdapterProxy current, float gain) {
-        return adapter == current && (gain == 1.0f
-                || (calibration.active() == null && !current.hasHdrLayers() && canDimDisplay(current)))
-                && setTransformGain(gain);
+    boolean canPrepareBacklight(BacklightAdapterProxy current, long sequence, long power,
+                                CalibrationState atEntry, ReplayContext replay) {
+        if (!transformLock.tryLock()) return false;
+        try {
+            return currentCall(current, sequence, power, replay) && atEntry == calibration.get()
+                    && !current.hasHdrLayers() && hasGainControlLocked();
+        } finally {
+            unlockTransform();
+        }
     }
 
-    synchronized void restoreDimmingGain(BacklightAdapterProxy current, float attempted, float previous) {
-        if (appliedGain == attempted) setDimmingGain(current, previous);
+    GainWrite lowerGain(BacklightAdapterProxy current, long sequence, long power,
+                        CalibrationState atEntry, float target, ReplayContext replay) {
+        if (!transformLock.tryLock()) return null;
+        try {
+            if (!currentCall(current, sequence, power, replay) || atEntry != calibration.get()
+                    || current.hasHdrLayers() || (replay != null && !allowReplay(replay))) return null;
+            float previous = appliedGain();
+            boolean sent = sendGainLocked(target);
+            long token = recordGainLocked(target, sent && currentCall(current, sequence, power, replay));
+            return token >= 0 ? new GainWrite(token, previous) : null;
+        } finally {
+            unlockTransform();
+        }
     }
 
-    synchronized boolean setTransformGain(float gain) {
-        if (appliedGain == gain) return true;
-        if (!hasGainControl()) return false;
+    void restoreDimmingGain(BacklightAdapterProxy current, long sequence, long power,
+                            ReplayContext replay, GainWrite write) {
+        if (!transformLock.tryLock()) return;
+        try {
+            if (currentCall(current, sequence, power, replay)
+                    && BacklightOrder.ownsGainWrite(write.token(), gainWriteToken, power, order.powerEpoch())) {
+                boolean sent = sendGainLocked(write.previousGain());
+                recordGainLocked(write.previousGain(), sent && currentCall(current, sequence, power, replay));
+            }
+        } finally {
+            unlockTransform();
+        }
+    }
+
+    private long commitGain(BacklightAdapterProxy current, long sequence, long power,
+                            ReplayContext replay, float gain) {
+        if (!transformLock.tryLock()) return -1;
+        try {
+            if (!currentCall(current, sequence, power, replay)
+                    || (gain < 1.0f && (calibration.get().active() != null || current.hasHdrLayers()))) return -1;
+            boolean sent = sendGainLocked(gain);
+            return recordGainLocked(gain, sent && currentCall(current, sequence, power, replay));
+        } finally {
+            unlockTransform();
+        }
+    }
+
+    private void unlockTransform() {
+        transformLock.unlock();
+        if (clearGainAtPowerEpoch.get() != NO_CLEAR) queuePendingWork();
+    }
+
+    private long recordGainLocked(float gain, boolean accepted) {
+        long token = ++gainWriteToken;
+        if (accepted) appliedGain = gain;
+        gainKnown = accepted;
+        return accepted ? token : -1;
+    }
+
+    private boolean sendGainLocked(float gain) {
+        if (gainKnown && appliedGain == gain) return true;
+        if (!hasGainControlLocked()) return false;
         try {
             float[] matrix = null;
             if (gain != 1.0f) {
@@ -471,7 +611,6 @@ public class BacklightOverrideService {
                 matrix[0] = matrix[5] = matrix[10] = gain;
             }
             transformManager.setColorMatrix(GAIN_LAYER, matrix);
-            appliedGain = gain;
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
             Log.w(TAG, "Could not update the display color matrix", e);
@@ -523,7 +662,7 @@ public class BacklightOverrideService {
 
         @Override
         public void stopCalibration(IBinder owner) {
-            var session = calibration.active();
+            var session = calibration.get().active();
             if (session != null && session.uid == Binder.getCallingUid() && session.owner.equals(owner)) {
                 endCalibration(session, true);
             }

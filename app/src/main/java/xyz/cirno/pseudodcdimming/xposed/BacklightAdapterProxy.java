@@ -18,7 +18,6 @@ final class BacklightAdapterProxy {
     private final Method setBacklightMethod;
     private final Field requestedState;
     private final Field committedState;
-    private volatile Replay lastRequest;
     private volatile boolean hasHdrLayers;
 
     BacklightAdapterProxy(Object adapter, Object displayDevice, IBinder token, long physicalId,
@@ -34,6 +33,10 @@ final class BacklightAdapterProxy {
 
     boolean isAdapter(Object candidate) {
         return adapter == candidate;
+    }
+
+    boolean isDevice(Object candidate) {
+        return displayDevice == candidate;
     }
 
     boolean isDisplay(IBinder candidate) {
@@ -63,24 +66,7 @@ final class BacklightAdapterProxy {
         }
     }
 
-    void remember(BacklightRequest request, boolean galleryHdrBoost) {
-        var replay = lastRequest;
-        if (replay == null || replay.request != request || replay.galleryHdrBoost != galleryHdrBoost) {
-            lastRequest = new Replay(request, galleryHdrBoost);
-        }
-    }
-
-    void forget() {
-        lastRequest = null;
-    }
-
-    boolean hasRequestToReplay() {
-        return lastRequest != null;
-    }
-
-    boolean reapplyLatestRequest() {
-        var replay = lastRequest;
-        if (replay == null || !isScreenOn()) return false;
+    boolean replay(Replay replay) {
         var request = replay.request;
         try {
             if (setBacklightMethod.getParameterCount() == 5) {
@@ -97,5 +83,5 @@ final class BacklightAdapterProxy {
         }
     }
 
-    private record Replay(BacklightRequest request, boolean galleryHdrBoost) {}
+    record Replay(BacklightRequest request, boolean galleryHdrBoost, long sequence, long powerEpoch) {}
 }

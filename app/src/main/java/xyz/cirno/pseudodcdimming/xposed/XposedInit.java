@@ -3,17 +3,18 @@ package xyz.cirno.pseudodcdimming.xposed;
 import android.content.pm.IPackageManager;
 import android.os.Binder;
 import android.os.Build;
-import android.os.Handler;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.ServiceManager;
 import android.util.Log;
+import android.view.Display;
 
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
+import io.github.libxposed.api.XposedInterface.Chain;
 import io.github.libxposed.api.XposedModule;
 import xyz.cirno.pseudodcdimming.BacklightOverridePreference;
 import xyz.cirno.pseudodcdimming.BuildConfig;
@@ -64,11 +65,13 @@ public class XposedInit extends XposedModule {
         var controllerClass = hyperOs4
                 ? Reflect.type(loader, "com.android.server.display.DisplayPowerController") : null;
         var displayGate = hyperOs4 ? new Os4DisplayGate(controllerClass) : null;
-        var service = new BacklightOverrideService(loader, findDisplayHandler(loader), displayGate, preference);
+        var service = new BacklightOverrideService(loader, displayGate, preference);
         boolean separateDozeBrightness = displayGate != null && hookDozeBrightness(loader, service);
         if (displayGate != null) {
             displayGate.observe(this, controllerClass, service);
             hookHdrLayers(loader, service);
+            hookCommittedOn(loader, service);
+            hookEarlyScreenExit(loader, service);
         }
         hookDisplayDevice(loader, localDisplayAdapter, localDisplayDevice, hookTarget, service);
         hookPowerMode(surfaceControlProxy, separateDozeBrightness, service);
@@ -109,16 +112,17 @@ public class XposedInit extends XposedModule {
                                BacklightOverrideService service) throws NoSuchMethodException {
         install(Reflect.method(surfaceControlProxy, "setDisplayPowerMode", IBinder.class, int.class), chain -> {
             int mode = (int) chain.getArg(1);
-            boolean clearBefore = !separateDozeBrightness && mode == DimmingPolicy.POWER_MODE_NORMAL;
-            if (!service.beginPowerModeChange((IBinder) chain.getArg(0), clearBefore)) return chain.proceed();
+            long power = service.beginPowerModeChange((IBinder) chain.getArg(0));
+            if (power < 0) return chain.proceed();
             boolean applied = false;
             try {
                 Object result = chain.proceed();
                 applied = true;
                 return result;
             } finally {
-                service.endPowerModeChange(applied && DimmingPolicy.clearGainAfterPowerMode(
-                        mode, separateDozeBrightness));
+                service.endPowerModeChange(power, applied && (DimmingPolicy.clearGainAfterPowerMode(
+                        mode, separateDozeBrightness)
+                        || (!separateDozeBrightness && mode == DimmingPolicy.POWER_MODE_NORMAL)));
             }
         });
     }
@@ -143,51 +147,104 @@ public class XposedInit extends XposedModule {
         }
     }
 
+    private void hookCommittedOn(ClassLoader loader, BacklightOverrideService service) {
+        try {
+            var task = Reflect.type(loader, DISPLAY_ADAPTER + "$LocalDisplayDevice$2");
+            var device = Reflect.field(task, "this$1");
+            install(Reflect.method(task, "setCommittedState", int.class), chain -> {
+                var result = chain.proceed();
+                if ((int) chain.getArg(0) == Display.STATE_ON) {
+                    service.onDisplayCommitted(device.get(chain.getThisObject()));
+                }
+                return result;
+            });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            log(Log.WARN, TAG, "Committed display-state observation is unavailable", e);
+        }
+    }
+
+    private void hookEarlyScreenExit(ClassLoader loader, BacklightOverrideService service) {
+        try {
+            var local = Reflect.type(loader, "com.android.server.display.DisplayManagerService$LocalService");
+            install(Reflect.method(local, "setEarlyScreenUpdate", boolean.class), chain -> {
+                var result = chain.proceed();
+                if (!(boolean) chain.getArg(0)) service.onPowerStateUpdated();
+                return result;
+            });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            log(Log.WARN, TAG, "Early screen exit observation is unavailable", e);
+        }
+    }
+
     private void hookBacklight(Method method, BacklightOverrideService service) {
         boolean hasVendorArgument = method.getParameterCount() == 5;
         install(method, chain -> {
             var adapter = service.getAdapter(chain.getThisObject());
-            if (adapter == null) return chain.proceed();
-            var calibration = service.calibrationState();
-            if (service.isObsoleteReplay(calibration)) return null;
-            boolean vendorArgument = hasVendorArgument && (boolean) chain.getArg(4);
-            var update = service.calculate(adapter, calibration, (float) chain.getArg(0), (float) chain.getArg(1),
-                    (float) chain.getArg(2), (float) chain.getArg(3), vendorArgument);
-            float previousGain = 1.0f;
-            boolean gainSetEarly = false;
-            if (update.gain < 1.0f) {
-                previousGain = service.appliedGain();
-                var previous = service.lastUpdate().overrideRequest;
-                boolean gainBeforeBacklight = DimmingPolicy.lowerGainBeforeBrightness(previous,
-                        update.overrideRequest, previousGain, update.transformGain());
-                if (adapter.hasHdrLayers() || !service.hasGainControl()
-                        || (gainBeforeBacklight && !service.setDimmingGain(adapter, update.transformGain()))) {
-                    update = BacklightOverrideState.unchanged(update.request, update.effectivePreference, false);
-                } else {
-                    gainSetEarly = gainBeforeBacklight;
-                }
+            var replay = service.currentReplay();
+            if (adapter == null) return replay == null ? chain.proceed() : null;
+            if (replay != null && (replay.adapter() != adapter || !service.allowReplay(replay))) {
+                service.reconcile(replay, replay.request().powerEpoch());
+                return null;
             }
-            Object result;
+            long sequence = replay == null ? service.beginSystemCall() : replay.request().sequence();
+            long power = replay == null ? service.powerEpoch() : replay.request().powerEpoch();
             try {
-                if (update.overrideRequest == update.request) {
-                    result = chain.proceed();
-                } else {
-                    var brightness = update.overrideRequest;
-                    var args = new Object[hasVendorArgument ? 5 : 4];
-                    args[0] = brightness.sdrBacklightLevel;
-                    args[1] = brightness.sdrBacklightNits;
-                    args[2] = brightness.backlightLevel;
-                    args[3] = brightness.backlightNits;
-                    if (hasVendorArgument) args[4] = vendorArgument;
-                    result = chain.proceed(args);
-                }
-            } catch (Throwable failure) {
-                if (gainSetEarly) service.restoreDimmingGain(adapter, update.transformGain(), previousGain);
-                throw failure;
+                return submitBacklight(chain, service, adapter, hasVendorArgument, sequence, power, replay);
+            } finally {
+                if (replay == null) service.endSystemCall();
             }
-            service.finishBacklight(adapter, calibration, update, vendorArgument);
-            return result;
         });
+    }
+
+    private Object submitBacklight(Chain chain, BacklightOverrideService service, BacklightAdapterProxy adapter,
+                                   boolean hasVendorArgument, long sequence, long power,
+                                   BacklightOverrideService.ReplayContext replay) throws Throwable {
+        var calibration = service.calibrationState();
+        boolean vendorArgument = hasVendorArgument && (boolean) chain.getArg(4);
+        var update = service.calculate(adapter, calibration, (float) chain.getArg(0), (float) chain.getArg(1),
+                (float) chain.getArg(2), (float) chain.getArg(3), vendorArgument);
+        BacklightOverrideService.GainWrite earlyGain = null;
+        boolean needsRetry = false;
+        if (update.gain < 1.0f) {
+            var previous = service.previousBrightness(power);
+            boolean gainBeforeBacklight = DimmingPolicy.lowerGainBeforeBrightness(previous,
+                    update.overrideRequest, service.appliedGain(), update.transformGain());
+            if (gainBeforeBacklight) {
+                earlyGain = service.lowerGain(adapter, sequence, power, calibration, update.transformGain(), replay);
+                needsRetry = earlyGain == null;
+            } else {
+                needsRetry = !service.canPrepareBacklight(adapter, sequence, power, calibration, replay);
+            }
+            if (needsRetry) {
+                update = BacklightOverrideState.unchanged(update.request, update.effectivePreference, false);
+            }
+        }
+        if (replay != null && (needsRetry || !service.allowReplay(replay))) {
+            if (earlyGain != null) service.restoreDimmingGain(adapter, sequence, power, replay, earlyGain);
+            service.reconcile(replay, power);
+            return null;
+        }
+        Object result;
+        try {
+            if (update.overrideRequest == update.request) {
+                result = chain.proceed();
+            } else {
+                var brightness = update.overrideRequest;
+                var args = new Object[hasVendorArgument ? 5 : 4];
+                args[0] = brightness.sdrBacklightLevel;
+                args[1] = brightness.sdrBacklightNits;
+                args[2] = brightness.backlightLevel;
+                args[3] = brightness.backlightNits;
+                if (hasVendorArgument) args[4] = vendorArgument;
+                result = chain.proceed(args);
+            }
+        } catch (Throwable failure) {
+            if (earlyGain != null) service.restoreDimmingGain(adapter, sequence, power, replay, earlyGain);
+            service.reconcile(replay, power);
+            throw failure;
+        }
+        service.finishBacklight(adapter, calibration, update, vendorArgument, needsRetry, sequence, power, replay);
+        return result;
     }
 
     private boolean hookDozeBrightness(ClassLoader loader, BacklightOverrideService service) {
@@ -195,9 +252,10 @@ public class XposedInit extends XposedModule {
             var featureService = Reflect.type(loader, "com.android.server.display.DisplayFeatureManagerService");
             var wrapper = Reflect.field(featureService, "mWrapper");
             install(Reflect.method(featureService, "setDozeBrightness", long.class, int.class), chain -> {
+                long power = service.powerEpoch();
                 Object result = chain.proceed();
                 if ((int) chain.getArg(1) > 0 && wrapper.get(chain.getThisObject()) != null) {
-                    service.onDozeBrightnessApplied((long) chain.getArg(0));
+                    service.onDozeBrightnessApplied((long) chain.getArg(0), power);
                 }
                 return result;
             });
@@ -220,16 +278,6 @@ public class XposedInit extends XposedModule {
             }
         }
         return Reflect.method(adapter, "setBacklight", float.class, float.class, float.class, float.class);
-    }
-
-    private static Handler findDisplayHandler(ClassLoader loader) {
-        try {
-            var displayThread = Reflect.type(loader, "com.android.server.DisplayThread");
-            return (Handler) Reflect.method(displayThread, "getHandler").invoke(null);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Log.w(TAG, "Display handler unavailable, preferences will apply on the next brightness update", e);
-            return null;
-        }
     }
 
     private static boolean isInternalDisplay(Object staticInfo, Field isInternal, IBinder token, ClassLoader loader)
