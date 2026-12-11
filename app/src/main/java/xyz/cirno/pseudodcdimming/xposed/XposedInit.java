@@ -29,8 +29,6 @@ public class XposedInit implements IXposedHookLoadPackage {
     private static final String BACKLIGHT_UPDATE = "pseudodcdimming.update";
     private static final String POWER_MODE_CHANGED = "pseudodcdimming.powerMode";
     private static final String GAIN_SET_EARLY = "pseudodcdimming.gainSetEarly";
-    // The framework maps Display.STATE_ON to SurfaceControl's NORMAL power mode.
-    private static final int POWER_MODE_NORMAL = 2;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam param) {
@@ -60,6 +58,8 @@ public class XposedInit implements IXposedHookLoadPackage {
                 : null;
         var displayGate = hyperOs4 ? new Os4DisplayGate(controllerClass) : null;
         var service = new BacklightOverrideService(classLoader, findDisplayHandler(classLoader), displayGate);
+        boolean separateDozeBrightness = displayGate != null
+                && hookDozeBrightness(classLoader, service);
         if (displayGate != null) displayGate.observe(controllerClass, service);
         XposedHelpers.findAndHookConstructor(localDisplayDevice,
                 localDisplayAdapter,
@@ -79,8 +79,9 @@ public class XposedInit implements IXposedHookLoadPackage {
                         var adapter = deviceAdapter.get(device);
                         var config = XposedHelpers.callMethod(device, "getDisplayDeviceConfig");
                         if (adapter == null || config == null) return;
-                        service.attachDisplay(new BacklightAdapterProxy(adapter, device, token, hookTarget,
-                                requestedState, committedState), new DisplayDeviceConfigProxy(config));
+                        service.attachDisplay(new BacklightAdapterProxy(adapter, device, token,
+                                (long) param.args[2], hookTarget, requestedState, committedState),
+                                new DisplayDeviceConfigProxy(config));
                     }
                 });
 
@@ -88,9 +89,12 @@ public class XposedInit implements IXposedHookLoadPackage {
                 new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        boolean turningOn = (int) param.args[1] == POWER_MODE_NORMAL;
-                        if (service.beginPowerModeChange((IBinder) param.args[0], turningOn)) {
-                            param.setObjectExtra(POWER_MODE_CHANGED, !turningOn);
+                        int mode = (int) param.args[1];
+                        boolean clearBefore = !separateDozeBrightness
+                                && mode == DimmingPolicy.POWER_MODE_NORMAL;
+                        if (service.beginPowerModeChange((IBinder) param.args[0], clearBefore)) {
+                            param.setObjectExtra(POWER_MODE_CHANGED,
+                                    DimmingPolicy.clearGainAfterPowerMode(mode, separateDozeBrightness));
                         }
                     }
 
@@ -150,7 +154,9 @@ public class XposedInit implements IXposedHookLoadPackage {
                 }
                 if (canDim) {
                     service.setDimmingGain(adapter, result.transformGain());
-                } else {
+                } else if (result.overrideRequest == result.request) {
+                    // The platform has just submitted its own brightness. A request already
+                    // clamped before a power-state change may still be using our higher floor.
                     service.setTransformGain(1.0f);
                 }
                 if (DimmingPolicy.isValidLevel(result.request.backlightLevel)
@@ -164,6 +170,28 @@ public class XposedInit implements IXposedHookLoadPackage {
         });
 
         hookServiceDiscovery(classLoader, service);
+    }
+
+    private static boolean hookDozeBrightness(ClassLoader classLoader, BacklightOverrideService service) {
+        try {
+            var featureService = XposedHelpers.findClass(
+                    "com.android.server.display.DisplayFeatureManagerService", classLoader);
+            var wrapper = XposedHelpers.findField(featureService, "mWrapper");
+            XposedHelpers.findAndHookMethod(featureService, "setDozeBrightness", long.class, int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                            if (!param.hasThrowable() && (int) param.args[1] > 0
+                                    && wrapper.get(param.thisObject) != null) {
+                                service.onDozeBrightnessApplied((long) param.args[0]);
+                            }
+                        }
+                    });
+            return true;
+        } catch (RuntimeException | LinkageError e) {
+            Log.w(TAG, "Separate AOD brightness method is unavailable", e);
+            return false;
+        }
     }
 
     private static Method findBacklightMethod(Class<?> adapter, boolean hyperOs4) {

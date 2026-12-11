@@ -83,21 +83,18 @@ public class BacklightOverrideService {
 
     void onPowerStateUpdated() {
         boolean ready = displayGate.isReady();
-        if (!ready) {
-            if (wasDisplayReady) setTransformGain(1.0f);
-        } else if (!wasDisplayReady && preference.enabled && displayHandler != null) {
+        if (ready && !wasDisplayReady && preference.enabled && displayHandler != null) {
             displayHandler.post(replayPreference);
         }
         wasDisplayReady = ready;
     }
 
-    boolean beginPowerModeChange(IBinder token, boolean turningOn) {
+    boolean beginPowerModeChange(IBinder token, boolean clearBefore) {
         var current = adapter;
         if (current == null || !current.isDisplay(token)) return false;
         powerModeChanges.incrementAndGet();
         current.forget();
-        // Clear a stale gain before waking; otherwise let the panel dim first.
-        if (turningOn) setTransformGain(1.0f);
+        if (clearBefore) setTransformGain(1.0f);
         return true;
     }
 
@@ -106,6 +103,13 @@ public class BacklightOverrideService {
             if (clearAfter) setTransformGain(1.0f);
         } finally {
             powerModeChanges.decrementAndGet();
+        }
+    }
+
+    void onDozeBrightnessApplied(long physicalId) {
+        var current = adapter;
+        if (current != null && current.isDisplay(physicalId) && !canDimDisplay(current)) {
+            setTransformGain(1.0f);
         }
     }
 

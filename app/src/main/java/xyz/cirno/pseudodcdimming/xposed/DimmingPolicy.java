@@ -4,7 +4,15 @@ import xyz.cirno.pseudodcdimming.BacklightRequest;
 import xyz.cirno.pseudodcdimming.util.PerceptualQuantizer;
 
 final class DimmingPolicy {
+    // SurfaceControl power modes, distinct from android.view.Display states.
+    static final int POWER_MODE_OFF = 0;
+    static final int POWER_MODE_NORMAL = 2;
+
     private DimmingPolicy() {}
+
+    static boolean clearGainAfterPowerMode(int mode, boolean hasSeparateDozeBrightness) {
+        return mode == POWER_MODE_OFF || (!hasSeparateDozeBrightness && mode != POWER_MODE_NORMAL);
+    }
 
     static boolean canDimDisplay(int requestedState, int committedState, int onState) {
         return requestedState == onState && committedState == onState;

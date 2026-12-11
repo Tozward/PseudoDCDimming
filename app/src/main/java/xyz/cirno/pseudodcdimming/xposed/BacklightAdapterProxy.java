@@ -14,16 +14,18 @@ final class BacklightAdapterProxy {
     private final Object adapter;
     private final Object displayDevice;
     private final IBinder token;
+    private final long physicalId;
     private final Method setBacklightMethod;
     private final Field requestedState;
     private final Field committedState;
     private volatile Replay lastRequest;
 
-    BacklightAdapterProxy(Object adapter, Object displayDevice, IBinder token,
+    BacklightAdapterProxy(Object adapter, Object displayDevice, IBinder token, long physicalId,
                           Method setBacklightMethod, Field requestedState, Field committedState) {
         this.adapter = adapter;
         this.displayDevice = displayDevice;
         this.token = token;
+        this.physicalId = physicalId;
         this.setBacklightMethod = setBacklightMethod;
         this.requestedState = requestedState;
         this.committedState = committedState;
@@ -35,6 +37,10 @@ final class BacklightAdapterProxy {
 
     boolean isDisplay(IBinder candidate) {
         return token.equals(candidate);
+    }
+
+    boolean isDisplay(long candidateId) {
+        return physicalId == candidateId;
     }
 
     boolean isScreenOn() {

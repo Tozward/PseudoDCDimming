@@ -49,6 +49,15 @@ public class DimmingPolicyTest {
     }
 
     @Test
+    public void separateDozeHardwareMustApplyBrightnessBeforeClearingGain() {
+        assertTrue(DimmingPolicy.clearGainAfterPowerMode(DimmingPolicy.POWER_MODE_OFF, true));
+        assertFalse(DimmingPolicy.clearGainAfterPowerMode(1, true));
+        assertFalse(DimmingPolicy.clearGainAfterPowerMode(3, true));
+        assertFalse(DimmingPolicy.clearGainAfterPowerMode(DimmingPolicy.POWER_MODE_NORMAL, true));
+        assertTrue(DimmingPolicy.clearGainAfterPowerMode(1, false));
+    }
+
+    @Test
     public void screenOnAppliesFloorAndGainAtValidZeroBrightness() {
         var result = DimmingPolicy.adjust(new BacklightRequest(0.0f, 2.0f, 0.0f, 2.0f),
                 PREF, 2.0f, true);
