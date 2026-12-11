@@ -58,7 +58,7 @@ final class Os4CalibrationBrightness {
             float sdr = (float) chain.getArg(1);
             boolean testing = current.selected && service.canApplyCalibration(current.state);
             if (testing) service.setCalibrationSelection(current.state, sdr, total);
-            var result = testing ? chain.proceed(new Object[]{total, sdr, 0.0f, chain.getArg(3)}) : chain.proceed();
+            var result = chain.proceed();
             if (testing || current.state.restoring() != null) {
                 service.onCalibrationBrightnessSelected(current.state, sdr, total);
             }
