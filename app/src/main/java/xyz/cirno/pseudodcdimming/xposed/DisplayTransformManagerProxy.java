@@ -2,30 +2,23 @@ package xyz.cirno.pseudodcdimming.xposed;
 
 import java.lang.reflect.Method;
 
-public class DisplayTransformManagerProxy {
-    private final Object obj;
-    private Method setColorMatrixMethod;
-    private Method needsLinearColorMatrixMethod;
+final class DisplayTransformManagerProxy {
+    private final Object manager;
+    private final Method setColorMatrix;
+    private final Method getColorMatrix;
 
-    public DisplayTransformManagerProxy(Object obj) {
-        this.obj = obj;
-        try {
-            setColorMatrixMethod = obj.getClass().getMethod("setColorMatrix", int.class, float[].class);
-            needsLinearColorMatrixMethod = obj.getClass().getMethod("needsLinearColorMatrix");
-        } catch (NoSuchMethodException ignore) {}
+    DisplayTransformManagerProxy(Object manager) throws NoSuchMethodException {
+        this.manager = manager;
+        var type = manager.getClass();
+        setColorMatrix = type.getMethod("setColorMatrix", int.class, float[].class);
+        getColorMatrix = type.getMethod("getColorMatrix", int.class);
     }
-    public void setColorMatrix(int level, float[] value) {
-        if (setColorMatrixMethod == null) return;
-        try {
-            setColorMatrixMethod.invoke(obj, level, value);
-        } catch (Exception ignored) {}
+
+    boolean hasColorMatrix(int level) throws ReflectiveOperationException {
+        return getColorMatrix.invoke(manager, level) != null;
     }
-    public boolean needsLinearColorMatrix() {
-        if (setColorMatrixMethod == null) return true;
-        try {
-            return (boolean)needsLinearColorMatrixMethod.invoke(obj);
-        } catch (Exception e) {
-            return false;
-        }
+
+    void setColorMatrix(int level, float[] value) throws ReflectiveOperationException {
+        setColorMatrix.invoke(manager, level, value);
     }
 }

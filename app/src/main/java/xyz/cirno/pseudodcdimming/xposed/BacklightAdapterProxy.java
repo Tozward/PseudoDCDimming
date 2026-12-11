@@ -1,21 +1,77 @@
 package xyz.cirno.pseudodcdimming.xposed;
 
+import android.os.IBinder;
+import android.util.Log;
+import android.view.Display;
+
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-public class BacklightAdapterProxy {
-    private final Object adapter;
-    private final Method setBacklightMethod;
+import xyz.cirno.pseudodcdimming.BacklightRequest;
 
-    public BacklightAdapterProxy(Object adapter, Method setBacklightMethod) {
+final class BacklightAdapterProxy {
+    private static final String TAG = "PseudoDcBacklight.Xposed";
+    private final Object adapter;
+    private final Object displayDevice;
+    private final IBinder token;
+    private final Method setBacklightMethod;
+    private final Field requestedState;
+    private final Field committedState;
+    private volatile Replay lastRequest;
+
+    BacklightAdapterProxy(Object adapter, Object displayDevice, IBinder token,
+                          Method setBacklightMethod, Field requestedState, Field committedState) {
         this.adapter = adapter;
+        this.displayDevice = displayDevice;
+        this.token = token;
         this.setBacklightMethod = setBacklightMethod;
+        this.requestedState = requestedState;
+        this.committedState = committedState;
     }
 
-    public void setBacklight(float sdrBacklight, float sdrNits, float backlight, float nits) {
+    boolean isAdapter(Object candidate) {
+        return adapter == candidate;
+    }
+
+    boolean isDisplay(IBinder candidate) {
+        return token.equals(candidate);
+    }
+
+    boolean isScreenOn() {
         try {
-            setBacklightMethod.invoke(adapter, sdrBacklight, sdrNits, backlight, nits);
-        } catch (Exception e) {
-            // ignore
+            return DimmingPolicy.canDimDisplay(requestedState.getInt(displayDevice),
+                    committedState.getInt(displayDevice), Display.STATE_ON);
+        } catch (IllegalAccessException e) {
+            return false;
         }
     }
+
+    void remember(BacklightRequest request, boolean galleryHdrBoost) {
+        lastRequest = new Replay(request, galleryHdrBoost);
+    }
+
+    void forget() {
+        lastRequest = null;
+    }
+
+    boolean reapplyLatestRequest() {
+        var replay = lastRequest;
+        if (replay == null || !isScreenOn()) return false;
+        var request = replay.request;
+        try {
+            if (setBacklightMethod.getParameterCount() == 5) {
+                setBacklightMethod.invoke(adapter, request.sdrBacklightLevel, request.sdrBacklightNits,
+                        request.backlightLevel, request.backlightNits, replay.galleryHdrBoost);
+            } else {
+                setBacklightMethod.invoke(adapter, request.sdrBacklightLevel, request.sdrBacklightNits,
+                        request.backlightLevel, request.backlightNits);
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Log.w(TAG, "Could not replay display brightness", e);
+            return false;
+        }
+    }
+
+    private record Replay(BacklightRequest request, boolean galleryHdrBoost) {}
 }

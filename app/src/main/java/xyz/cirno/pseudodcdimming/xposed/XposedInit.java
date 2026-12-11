@@ -3,13 +3,14 @@ package xyz.cirno.pseudodcdimming.xposed;
 import android.content.pm.IPackageManager;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.ServiceManager;
 import android.util.Log;
 
-import java.util.Locale;
+import java.lang.reflect.Method;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -24,205 +25,194 @@ import xyz.cirno.pseudodcdimming.ServiceDiscoveryResult;
 
 public class XposedInit implements IXposedHookLoadPackage {
     private static final String TAG = "PseudoDcBacklight.Xposed";
-    private static final String ATTACHED_IS_INTERNAL = "xyz.cirno.pseudodcbacklight.isInternal";
+    private static final String DISPLAY_ADAPTER = "com.android.server.display.LocalDisplayAdapter";
+    private static final String BACKLIGHT_UPDATE = "pseudodcdimming.update";
+    private static final String POWER_MODE_CHANGED = "pseudodcdimming.powerMode";
+    private static final String GAIN_SET_EARLY = "pseudodcdimming.gainSetEarly";
+
     @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
-        if ("android".equals(lpparam.packageName)) {
-            handleLoadSystemServer(lpparam);
+    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam param) {
+        if (!"android".equals(param.packageName)) return;
+        try {
+            hookDisplay(param.classLoader);
+        } catch (RuntimeException | LinkageError e) {
+            XposedBridge.log(e);
         }
     }
 
-    private void handleLoadSystemServer(XC_LoadPackage.LoadPackageParam lpparam) {
-        final var classLoader = lpparam.classLoader;
+    private void hookDisplay(ClassLoader classLoader) {
+        var localDisplayAdapter = XposedHelpers.findClass(DISPLAY_ADAPTER, classLoader);
+        var localDisplayDevice = XposedHelpers.findClass(DISPLAY_ADAPTER + "$LocalDisplayDevice", classLoader);
+        var backlightAdapter = XposedHelpers.findClass(DISPLAY_ADAPTER + "$BacklightAdapter", classLoader);
+        var surfaceControlProxy = XposedHelpers.findClass(DISPLAY_ADAPTER + "$SurfaceControlProxy", classLoader);
+        var deviceAdapter = XposedHelpers.findField(localDisplayDevice, "mBacklightAdapter");
+        var requestedState = XposedHelpers.findField(localDisplayDevice, "mState");
+        var committedState = XposedHelpers.findField(localDisplayDevice, "mCommittedState");
+        var hookTarget = findBacklightMethod(backlightAdapter, classLoader);
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            DisplayControlProxy.initialize(classLoader);
-        }
-
-        final var overrideService = new BacklightOverrideService(classLoader);
-
-        final var localDisplayDevice = XposedHelpers.findClass("com.android.server.display.LocalDisplayAdapter$LocalDisplayDevice", classLoader);
-
-        final var backlightAdapter = XposedHelpers.findClass("com.android.server.display.LocalDisplayAdapter$BacklightAdapter", classLoader);
-
-        final var localDisplayAdapter = XposedHelpers.findClass( "com.android.server.display.LocalDisplayAdapter", classLoader);
-
-        final var backlightAdapter_setBacklight = XposedHelpers.findMethodExact(
-            backlightAdapter,
-            "setBacklight",
-            float.class,  // sdrBacklight
-            float.class,  // sdrNits
-            float.class,  // backlight
-            float.class   // nits
-        );
-        // Xiaomi HyperOS 2 compat
-        var backlightAdapter_setBacklight_hookTarget = backlightAdapter_setBacklight;
-        var miuiVersion = XposedHelpers.callStaticMethod(
-            XposedHelpers.findClass("android.os.SystemProperties", classLoader),
-            "get",
-            "ro.mi.os.version.name"
-        );
-        if("OS4.0".equals(miuiVersion)) {
-            try {
-                final var backlightAdapter_setBacklight_miui = XposedHelpers.findMethodExact(
-                    backlightAdapter,
-                    "setBacklight",
-                    float.class,  // sdrBacklight
-                    float.class,  // sdrNits
-                    float.class,  // backlight
-                    float.class,  // nits
-                    boolean.class     // galleryHdrBoost
-                );
-                Log.i(TAG, "HyperOS 2 detected, using dedicated hook target");
-                backlightAdapter_setBacklight_hookTarget = backlightAdapter_setBacklight_miui;
-            } catch (NoSuchMethodError e) {
-                Log.i(TAG, "HyperOS 2 detected, but the HyperOS-specific hook target couldn't be found; ignoring");
-            }
-        }
-
+        var service = new BacklightOverrideService(classLoader, findDisplayHandler(classLoader));
         XposedHelpers.findAndHookConstructor(localDisplayDevice,
-            localDisplayAdapter,     // [surrounding this]
-            IBinder.class,     // displayToken
-            long.class,        // physicalDisplayId
-            "android.view.SurfaceControl$StaticDisplayInfo",       // staticDisplayInfo
-            "android.view.SurfaceControl$DynamicDisplayInfo",      // dynamicInfo
-            "android.view.SurfaceControl$DesiredDisplayModeSpecs", // modeSpecs
-            boolean.class,     // isDefaultDisplay
-            new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                    if (param.hasThrowable()) {
-                        return;
-                    }
-                    final var displayDeviceConfig = new DisplayDeviceConfigProxy(XposedHelpers.callMethod(param.thisObject,"getDisplayDeviceConfig"));
-                    overrideService.lateInitialize(displayDeviceConfig);
-                }
-            }
-        );
-        XposedHelpers.findAndHookConstructor(backlightAdapter,
+                localDisplayAdapter,
                 IBinder.class,
+                long.class,
+                "android.view.SurfaceControl$StaticDisplayInfo",
+                "android.view.SurfaceControl$DynamicDisplayInfo",
+                "android.view.SurfaceControl$DesiredDisplayModeSpecs",
                 boolean.class,
-                XposedHelpers.findClass("com.android.server.display.LocalDisplayAdapter$SurfaceControlProxy", classLoader),
                 new XC_MethodHook() {
                     @Override
-                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                        if (param.hasThrowable()) {
-                            return;
-                        }
-                        final var token = (IBinder)param.args[0];
-                        final var staticInfo = SurfaceControlCompat.getStaticDisplayInfo(token);
-                        if (staticInfo == null) return;
-                        XposedHelpers.setAdditionalInstanceField(
-                                param.thisObject,
-                                ATTACHED_IS_INTERNAL,
-                                staticInfo.isInternal
-                        );
-                        if (staticInfo.isInternal) {
-                            overrideService.backlightAdapter = new BacklightAdapterProxy(param.thisObject, backlightAdapter_setBacklight);
-                        }
+                    protected void afterHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                        if (param.hasThrowable() || !((boolean) param.args[6])) return;
+                        var token = (IBinder) param.args[1];
+                        if (!isInternalDisplay(param.args[3], token, classLoader)) return;
+                        var device = param.thisObject;
+                        var adapter = deviceAdapter.get(device);
+                        var config = XposedHelpers.callMethod(device, "getDisplayDeviceConfig");
+                        if (adapter == null || config == null) return;
+                        service.attachDisplay(new BacklightAdapterProxy(adapter, device, token, hookTarget,
+                                requestedState, committedState), new DisplayDeviceConfigProxy(config));
                     }
                 });
 
-        XposedBridge.hookMethod(backlightAdapter_setBacklight_hookTarget, new XC_MethodHook() {
+        XposedHelpers.findAndHookMethod(surfaceControlProxy, "setDisplayPowerMode", IBinder.class, int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (service.beginPowerModeChange((IBinder) param.args[0])) {
+                            param.setObjectExtra(POWER_MODE_CHANGED, Boolean.TRUE);
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.getObjectExtra(POWER_MODE_CHANGED) != null) service.endPowerModeChange();
+                    }
+                });
+
+        XposedBridge.hookMethod(hookTarget, new XC_MethodHook() {
             @Override
-            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                // void setBacklight(float sdrBacklight, float sdrNits, float backlight, float nits)
-                final var isInternal = XposedHelpers.getAdditionalInstanceField(param.thisObject, ATTACHED_IS_INTERNAL);
-                if (isInternal == null || !((boolean)isInternal)) return;
-                final var requestSdrBacklight = (float)param.args[0];
-                final var requestSdrNits = (float)param.args[1];
-                final var requestBacklight = (float)param.args[2];
-                final var requestNits = (float)param.args[3];
+            protected void beforeHookedMethod(MethodHookParam param) {
+                var adapter = service.getAdapter(param.thisObject);
+                if (adapter == null) return;
+                var request = new BacklightRequest((float) param.args[0], (float) param.args[1],
+                        (float) param.args[2], (float) param.args[3]);
 
-                var request = new BacklightRequest(requestSdrBacklight, requestSdrNits, requestBacklight, requestNits);
-
-                var prevOverride = overrideService.getLastBacklightOverrideState();
-                var overrideState = overrideService.getOverrideBacklightAndGain(request);
-
-                var overrideBacklight = overrideState.overrideRequest;
-                param.args[0] = overrideBacklight.sdrBacklightLevel;
-                param.args[1] = overrideBacklight.sdrBacklightNits;
-                param.args[2] = overrideBacklight.backlightLevel;
-                param.args[3] = overrideBacklight.backlightNits;
-                // HyperOS 2: leave galleryHdrBoost argument unchanged
-                Log.d(TAG, String.format(Locale.ROOT, "setBacklight(%f->%f, %f->%f, %f->%f, %f->%f)",
-                        requestSdrBacklight,
-                        overrideBacklight.sdrBacklightLevel,
-                        requestSdrNits,
-                        overrideBacklight.sdrBacklightNits,
-                        requestBacklight,
-                        overrideBacklight.backlightLevel,
-                        requestNits,
-                        overrideBacklight.backlightNits));
-
-                if (overrideBacklight.backlightLevel > prevOverride.overrideRequest.backlightLevel) {
-                    // increased hardware brightness:
-                    // set gain -> darker
-                    // set brightness -> brighter
-                    param.getExtra().putFloat("setGainAfterBrightness", -1.0f);
-                    overrideService.setTransformGain(overrideState.gain);
-                } else {
-                    // decreased hardware brightness:
-                    // set brightness -> darker
-                    // set gain -> brighter
-                    // a dark spike is more acceptable than a bright spike
-                    param.getExtra().putFloat("setGainAfterBrightness", overrideState.gain);
+                boolean canDim = service.canDimDisplay(adapter) && DimmingPolicy.isValidLevel(request.backlightLevel);
+                var result = service.calculate(request, canDim);
+                if (!canDim) {
+                    adapter.forget();
+                    service.setTransformGain(1.0f);
+                } else if (result.gain < 1.0f) {
+                    var last = service.lastUpdate().overrideRequest;
+                    boolean gainBeforeBacklight = result.overrideRequest.backlightLevel > last.backlightLevel
+                            || !DimmingPolicy.isValidLevel(last.backlightLevel);
+                    if (!service.hasGainControl()
+                            || (gainBeforeBacklight && !service.setDimmingGain(adapter, result.transformGain()))) {
+                        result = BacklightOverrideState.unchanged(request, result.effectivePreference);
+                    } else if (gainBeforeBacklight) {
+                        param.setObjectExtra(GAIN_SET_EARLY, Boolean.TRUE);
+                    }
                 }
+                if (result.overrideRequest != request) {
+                    var brightness = result.overrideRequest;
+                    param.args[0] = brightness.sdrBacklightLevel;
+                    param.args[1] = brightness.sdrBacklightNits;
+                    param.args[2] = brightness.backlightLevel;
+                    param.args[3] = brightness.backlightNits;
+                }
+                param.setObjectExtra(BACKLIGHT_UPDATE, result);
             }
 
             @Override
-            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+            protected void afterHookedMethod(MethodHookParam param) {
+                var adapter = service.getAdapter(param.thisObject);
+                if (adapter == null) return;
+                var result = (BacklightOverrideState) param.getObjectExtra(BACKLIGHT_UPDATE);
+                if (result == null) return;
+
+                boolean canDim = service.canDimDisplay(adapter)
+                        && DimmingPolicy.isValidLevel(result.request.backlightLevel);
                 if (param.hasThrowable()) {
+                    if (param.getObjectExtra(GAIN_SET_EARLY) != null) {
+                        service.setDimmingGain(adapter, canDim ? service.lastUpdate().transformGain() : 1.0f);
+                    }
                     return;
                 }
-                var lateGain = param.getExtra().getFloat("setGainAfterBrightness", -1.0f);
-                if (lateGain > 0.0f) {
-                    overrideService.setTransformGain(lateGain);
+                if (canDim) {
+                    service.setDimmingGain(adapter, result.transformGain());
+                    adapter.remember(result.request, param.args.length == 5 && (boolean) param.args[4]);
+                } else {
+                    service.setTransformGain(1.0f);
                 }
-                overrideService.notifyAllListeners();
+                service.publish(result);
             }
         });
 
-        final var binderServiceClass = XposedHelpers.findClass("com.android.server.display.DisplayManagerService$BinderService", classLoader);
+        hookServiceDiscovery(classLoader, service);
+    }
+
+    private static Method findBacklightMethod(Class<?> adapter, ClassLoader classLoader) {
+        var version = XposedHelpers.callStaticMethod(XposedHelpers.findClass("android.os.SystemProperties", classLoader),
+                "get", "ro.mi.os.version.name");
+        if ("OS4.0".equals(version)) {
+            try {
+                var method = XposedHelpers.findMethodExact(adapter, "setBacklight",
+                        float.class, float.class, float.class, float.class, boolean.class);
+                Log.i(TAG, "HyperOS 4 detected, using five-argument backlight hook");
+                return method;
+            } catch (NoSuchMethodError e) {
+                Log.w(TAG, "HyperOS 4 backlight overload is unavailable", e);
+            }
+        }
+        return XposedHelpers.findMethodExact(adapter, "setBacklight",
+                float.class, float.class, float.class, float.class);
+    }
+
+    private static Handler findDisplayHandler(ClassLoader classLoader) {
+        try {
+            var displayThread = XposedHelpers.findClass("com.android.server.DisplayThread", classLoader);
+            return (Handler) XposedHelpers.callStaticMethod(displayThread, "getHandler");
+        } catch (RuntimeException | LinkageError e) {
+            Log.w(TAG, "Display handler unavailable, preferences will apply on the next brightness update", e);
+            return null;
+        }
+    }
+
+    private static boolean isInternalDisplay(Object staticInfo, IBinder token, ClassLoader classLoader) {
+        if (staticInfo != null) return XposedHelpers.getBooleanField(staticInfo, "isInternal");
+        if (token == null) return false;
+        if (Build.VERSION.SDK_INT >= 34) DisplayControlProxy.initialize(classLoader);
+        var info = SurfaceControlCompat.getStaticDisplayInfo(token);
+        return info != null && info.isInternal;
+    }
+
+    private void hookServiceDiscovery(ClassLoader classLoader, BacklightOverrideService service) {
+        var binderServiceClass = XposedHelpers.findClass(
+                "com.android.server.display.DisplayManagerService$BinderService", classLoader);
         XposedHelpers.findAndHookMethod("android.hardware.display.IDisplayManager$Stub", classLoader,
-            "onTransact",
-            int.class, Parcel.class, Parcel.class, int.class,
-            new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                    if (!param.thisObject.getClass().equals(binderServiceClass)) return;
+                "onTransact", int.class, Parcel.class, Parcel.class, int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.thisObject.getClass() != binderServiceClass
+                                || (int) param.args[0] != ServiceDiscovery.TRANSACTION_SERVICE_DISCOVERY) return;
 
-                    final int code = (int)param.args[0];
+                        var packageBinder = ServiceManager.getService("package");
+                        if (packageBinder == null) return;
+                        var pm = IPackageManager.Stub.asInterface(packageBinder);
+                        if (!BuildConfig.APPLICATION_ID.equals(pm.getNameForUid(Binder.getCallingUid()))) return;
 
-                    if (code != ServiceDiscovery.TRANSACTION_SERVICE_DISCOVERY) return;
-
-                    final Parcel data = (Parcel)param.args[1];
-                    final Parcel reply = (Parcel)param.args[2];
-                    final int flags = (int)param.args[3];
-
-
-                    final var pmb = ServiceManager.getService("package");
-                    // PMS not initialized yet, skip hook.
-                    if (pmb == null) return;
-
-                    final int uid = Binder.getCallingUid();
-                    final var pm = IPackageManager.Stub.asInterface(pmb);
-                    final var callingpackage = pm.getNameForUid(uid);
-
-                    if (!BuildConfig.APPLICATION_ID.equals(callingpackage)) return;
-
-                    if (code == ServiceDiscovery.TRANSACTION_SERVICE_DISCOVERY) {
+                        var reply = (Parcel) param.args[2];
                         if (reply == null) {
                             param.setResult(false);
                             return;
                         }
-                        final var response = new ServiceDiscoveryResult();
+                        var response = new ServiceDiscoveryResult();
                         response.version = IBacklightOverrideService.VERSION;
-                        response.service = overrideService.binderService.asBinder();
+                        response.service = service.binderService.asBinder();
                         response.writeToParcel(reply, Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
                         param.setResult(true);
                     }
-                }
-            });
+                });
     }
 }

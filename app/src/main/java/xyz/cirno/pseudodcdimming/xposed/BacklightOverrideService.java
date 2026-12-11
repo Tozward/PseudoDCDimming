@@ -1,16 +1,15 @@
 package xyz.cirno.pseudodcdimming.xposed;
 
-import android.annotation.SuppressLint;
+import android.os.Handler;
+import android.os.IBinder;
 import android.os.RemoteException;
 import android.util.Log;
 
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedHelpers;
@@ -19,35 +18,68 @@ import xyz.cirno.pseudodcdimming.BacklightRequest;
 import xyz.cirno.pseudodcdimming.BuildConfig;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideService;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideStateListener;
-import xyz.cirno.pseudodcdimming.util.PerceptualQuantizer;
-
 
 public class BacklightOverrideService {
     private static final String TAG = "BacklightOverrideService";
-    private final ClassLoader systemServerClassLoader;
-    public final IBacklightOverrideService binderService = new BinderService();
-    private volatile BacklightRequest lastBacklightRequest = BacklightRequest.INVALID;
-    private volatile BacklightOverrideState lastBacklightOverride = BacklightOverrideState.INVALID;
-    private volatile BacklightOverridePreferenceLocal preference = BacklightOverridePreferenceLocal.DEFAULT;
-    public float deviceMinimumBacklightNits = Float.NaN;
-    public BacklightAdapterProxy backlightAdapter;
-    public DisplayDeviceConfigProxy displayDeviceConfig;
-    private ExecutorService callbackExecutor;
-    private final List<IBacklightOverrideStateListener> callbacks = new ArrayList<>();
-    private DisplayTransformManagerProxy dtm;
-    private final int gainLayer;
+    // Adjacent to Android's invert-colors layer (300), without taking ownership of it.
+    private static final int GAIN_LAYER = 299;
 
-    public BacklightOverrideService(ClassLoader classLoader) {
+    private final ClassLoader systemServerClassLoader;
+    private final Handler displayHandler;
+    public final IBacklightOverrideService binderService = new BinderService();
+    private final Runnable replayPreference = this::reapplyPreference;
+
+    private volatile BacklightAdapterProxy adapter;
+    private volatile DisplayDeviceConfigProxy displayConfig;
+    private volatile BacklightOverridePreferenceLocal preference = BacklightOverridePreferenceLocal.DEFAULT;
+    private volatile BacklightOverrideState last = BacklightOverrideState.INVALID;
+    private final AtomicInteger powerModeChanges = new AtomicInteger();
+    private final ExecutorService callbackExecutor = Executors.newSingleThreadExecutor();
+    private final CopyOnWriteArrayList<IBacklightOverrideStateListener> callbacks =
+            new CopyOnWriteArrayList<>();
+    private final AtomicBoolean callbackPending = new AtomicBoolean();
+    private final AtomicBoolean callbackScheduled = new AtomicBoolean();
+
+    private DisplayTransformManagerProxy transformManager;
+    private boolean gainLayerOccupied;
+    private float appliedGain = 1.0f;
+
+    BacklightOverrideService(ClassLoader classLoader, Handler displayHandler) {
         systemServerClassLoader = classLoader;
-        gainLayer = resolveGainLayer(classLoader);
+        this.displayHandler = displayHandler;
     }
 
-    public void lateInitialize(DisplayDeviceConfigProxy deviceConfig) {
-        callbackExecutor = Executors.newSingleThreadExecutor();
-        displayDeviceConfig = deviceConfig;
-        deviceMinimumBacklightNits = deviceConfig.getNitsFromBacklight(0.0f);
-        Log.d(TAG, String.format(Locale.ROOT, "deviceMinimumBacklightNits = %f", deviceMinimumBacklightNits));
-        setPreference(readPersistentPreference());
+    void attachDisplay(BacklightAdapterProxy adapter, DisplayDeviceConfigProxy config) {
+        displayConfig = config;
+        this.adapter = adapter;
+        var persisted = readPersistentPreference();
+        if (!DimmingPolicy.isValidLevel(persisted.minimumOverrideBacklightLevel)) {
+            persisted.minimumOverrideBacklightLevel = 0.0f;
+        }
+        setPreference(persisted);
+        Log.i(TAG, "Connected to the primary internal display");
+    }
+
+    BacklightAdapterProxy getAdapter(Object backlightAdapter) {
+        var current = adapter;
+        return current != null && current.isAdapter(backlightAdapter) ? current : null;
+    }
+
+    boolean canDimDisplay(BacklightAdapterProxy current) {
+        return adapter == current && powerModeChanges.get() == 0 && current.isScreenOn();
+    }
+
+    boolean beginPowerModeChange(IBinder token) {
+        var current = adapter;
+        if (current == null || !current.isDisplay(token)) return false;
+        powerModeChanges.incrementAndGet();
+        current.forget();
+        setTransformGain(1.0f);
+        return true;
+    }
+
+    void endPowerModeChange() {
+        powerModeChanges.decrementAndGet();
     }
 
     private BacklightOverridePreference readPersistentPreference() {
@@ -57,133 +89,34 @@ public class BacklightOverrideService {
             pref.enabled = xsp.getBoolean("enabled", false);
             pref.minimumOverrideBacklightLevel = xsp.getFloat("minimum_brightness", 0.0f);
             pref.duplicateApplicationWorkaround = xsp.getBoolean("gain_applied_twice", false);
-        } catch (Exception e) {
-            Log.e(TAG, "failed to read persistent preference", e);
-            pref.enabled = false;
-            pref.minimumOverrideBacklightLevel = 0.0f;
-            pref.duplicateApplicationWorkaround = false;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not read saved preferences", e);
         }
         return pref;
     }
 
-    public DisplayTransformManagerProxy getTransformManager() {
-        if (dtm == null) {
-            try {
-                var localServiceClass = XposedHelpers.findClass("com.android.server.LocalServices", systemServerClassLoader);
-                var displayTransformManagerClass = XposedHelpers.findClass("com.android.server.display.color.DisplayTransformManager", systemServerClassLoader);
-                var dtmobj = XposedHelpers.callStaticMethod(localServiceClass, "getService", displayTransformManagerClass);
-                dtm = new DisplayTransformManagerProxy(dtmobj);
-            } catch (Exception e) {
-                Log.e(TAG, "failed to obtain DisplayTransformManager", e);
-            }
-        }
-        return dtm;
-    }
-
-    @SuppressLint("PrivateApi")
-    private static int resolveGainLayer(ClassLoader classLoader) {
-        try {
-             var displayTransformManagerClass = classLoader.loadClass("com.android.server.display.color.DisplayTransformManager");
-            final var invertColorLayerField = displayTransformManagerClass.getDeclaredField("LEVEL_COLOR_MATRIX_INVERT_COLOR");
-            return invertColorLayerField.getInt(null);
-        } catch (ReflectiveOperationException e) {
-            return 299;
-        }
-    }
-
-    public void notifyAllListeners() {
-        final var lastRequest = getLastBacklightRequest();
-        final var lastOverrideState = getLastBacklightOverrideState();
-        final var lastOverride = lastOverrideState.overrideRequest;
-        final var pref = getPreference();
-        Log.d(TAG, String.format(Locale.ROOT, "enable=%s, backlightLevel=%f->%f, backlightNits=%f->%f, transformGain=%f",
-                pref.enabled,
-                lastRequest.backlightLevel,
-                lastOverride.backlightLevel,
-                lastRequest.backlightNits,
-                lastOverride.backlightNits,
-                lastOverrideState.gain));
-        callbackExecutor.execute(() -> {
-            synchronized (callbacks) {
-                final var itr = callbacks.listIterator();
-                while(itr.hasNext()){
-                    final var it = itr.next();
-                    try {
-                        it.onBacklightUpdated(lastRequest, lastOverride, lastOverrideState.gain);
-                    } catch (RemoteException e) {
-                        // remove invalid remote
-                        itr.remove();
-                    }
-                }
-            }
-        });
-    }
-
-    public void addListener(IBacklightOverrideStateListener listener) {
-        synchronized (callbacks) {
-            callbacks.add(listener);
-            Log.d(TAG, String.format(Locale.ROOT, "addListener: %d listeners registered", callbacks.size()));
-        }
-        notifyAllListeners();
-    }
-
-    public void removeListener(IBacklightOverrideStateListener listener) {
-        final var targetBinder = listener.asBinder();
-        if (targetBinder == null) return;
-        synchronized (callbacks) {
-            callbacks.removeIf(it -> {
-                final var itBinder = it.asBinder();
-                if (itBinder != null) {
-                    return targetBinder.equals(itBinder);
-                }
-                return Objects.equals(listener, it);
-            });
-            Log.d(TAG, String.format(Locale.ROOT, "removeListener: %d listeners registered", callbacks.size()));
-        }
-    }
-
-    private boolean validatePreference(BacklightOverridePreference pref) {
-        if (pref.minimumOverrideBacklightLevel < 0.0f || pref.minimumOverrideBacklightLevel > 1.0f)
-            return false;
-        return true;
-    }
-
     private void setPreference(BacklightOverridePreference pref) {
-        if (!validatePreference(pref)) return;
-        float newMinimumNits = 2.0f;
-        if (displayDeviceConfig != null) {
-            newMinimumNits = displayDeviceConfig.getNitsFromBacklight(pref.minimumOverrideBacklightLevel);
-        }
+        if (pref == null || !DimmingPolicy.isValidLevel(pref.minimumOverrideBacklightLevel)) return;
+        var config = displayConfig;
+        float newMinimumNits = config == null ? Float.NaN
+                : config.getNitsFromBacklight(pref.minimumOverrideBacklightLevel);
+        preference = new BacklightOverridePreferenceLocal(pref.enabled, pref.minimumOverrideBacklightLevel,
+                newMinimumNits, pref.duplicateApplicationWorkaround);
 
-        Log.d(TAG, String.format(Locale.ROOT, "setPreference: enabled=%s, minimumOverrideBacklightLevel=%f, minimumOverrideBacklightNits=%f",
-                pref.enabled, pref.minimumOverrideBacklightLevel, newMinimumNits));
-
-        preference = new BacklightOverridePreferenceLocal(pref.enabled, pref.minimumOverrideBacklightLevel, newMinimumNits, pref.duplicateApplicationWorkaround);
-
-        final var lastRequest = getLastBacklightRequest();
-        // skip refresh if setBacklight is not called yet
-        if (Objects.equals(lastRequest, BacklightRequest.INVALID)) return;
-
-        if (backlightAdapter != null) {
-            try {
-                backlightAdapter.setBacklight(
-                        lastRequest.sdrBacklightLevel,
-                        lastRequest.sdrBacklightNits,
-                        lastRequest.backlightLevel,
-                        lastRequest.backlightNits
-                );
-            } catch (Exception e) {
-                // ignore
-            }
+        if (displayHandler != null) {
+            displayHandler.removeCallbacks(replayPreference);
+            displayHandler.post(replayPreference);
         }
     }
 
-    public BacklightOverridePreferenceLocal getPreference() {
-        return preference;
+    private void reapplyPreference() {
+        var current = adapter;
+        if (current != null && canDimDisplay(current) && current.reapplyLatestRequest()) return;
+        if (!preference.enabled) setTransformGain(1.0f);
     }
 
     private BacklightOverridePreference getPreferenceForBinder() {
-        var pref = getPreference();
+        var pref = preference;
         var result = new BacklightOverridePreference();
         result.enabled = pref.enabled;
         result.minimumOverrideBacklightLevel = pref.minimumOverrideBacklightLevel;
@@ -191,100 +124,114 @@ public class BacklightOverrideService {
         return result;
     }
 
-    public BacklightRequest getLastBacklightRequest() {
-        return lastBacklightRequest;
+    BacklightOverrideState lastUpdate() {
+        return last;
     }
 
-    private void setLastBacklightRequest(BacklightRequest request) {
-        lastBacklightRequest = request;
+    BacklightOverrideState calculate(BacklightRequest request, boolean canDim) {
+        var config = displayConfig;
+        var pref = preference;
+        return DimmingPolicy.adjust(request, pref, config == null ? Float.NaN
+                : config.minimumBacklightNits, canDim);
     }
 
-    public void setLastBacklightOverride(BacklightOverrideState state) {
-        lastBacklightOverride = state;
+    void publish(BacklightOverrideState state) {
+        last = state;
+        scheduleCallback();
     }
 
-    public BacklightOverrideState getLastBacklightOverrideState() {
-        return lastBacklightOverride;
+    private void scheduleCallback() {
+        if (callbacks.isEmpty()) return;
+        callbackPending.set(true);
+        if (!callbackScheduled.compareAndSet(false, true)) return;
+        callbackExecutor.execute(this::dispatchLatest);
     }
 
-    public BacklightOverrideState getOverrideBacklightAndGain(BacklightRequest request) {
-        float overrideBacklight = request.backlightLevel;
-        float overrideNits = request.backlightNits;
-        float overrideSdrBacklight = request.sdrBacklightLevel;
-        float overrideSdrNits = request.sdrBacklightNits;
-        float gain = 1.0f;
-
-        setLastBacklightRequest(request);
-
-        var pref = getPreference();
-
-        if (pref.enabled) {
-            final var minOverrideBacklight = pref.minimumOverrideBacklightLevel;
-            final var minOverrideNits = pref.minimumOverrideBacklightNits;
-            if (request.backlightLevel < minOverrideBacklight) {
-                overrideBacklight = minOverrideBacklight;
-                overrideNits = minOverrideNits;
-                gain = (request.backlightNits / minOverrideNits);
-                gain = Math.max(gain, deviceMinimumBacklightNits / minOverrideNits);
-                //gain = Math.max(gain, overrideService.minimumGain);
-                //gain = Math.max(gain, 0.05f);
+    private void dispatchLatest() {
+        callbackPending.set(false);
+        var state = last;
+        try {
+            for (var listener : callbacks) {
+                try {
+                    listener.onBacklightUpdated(state.request, state.overrideRequest, state.gain);
+                } catch (RemoteException e) {
+                    callbacks.remove(listener);
+                }
             }
+        } finally {
+            callbackScheduled.set(false);
+            if (callbackPending.get()) scheduleCallback();
+        }
+    }
 
-            // also override sdr brightness if they don't differ much perceptually
-            if (Math.abs(PerceptualQuantizer.NitsToSignal(request.sdrBacklightNits) - PerceptualQuantizer.NitsToSignal(request.backlightNits)) < 1.0/512.0) {
-                overrideSdrBacklight = overrideBacklight;
-                overrideSdrNits = overrideNits;
+    synchronized boolean hasGainControl() {
+        if (gainLayerOccupied) return false;
+        if (transformManager == null) {
+            try {
+                var localServices = XposedHelpers.findClass("com.android.server.LocalServices", systemServerClassLoader);
+                var managerType = XposedHelpers.findClass(
+                        "com.android.server.display.color.DisplayTransformManager", systemServerClassLoader);
+                var manager = XposedHelpers.callStaticMethod(localServices, "getService", managerType);
+                if (manager == null) return false;
+                var candidate = new DisplayTransformManagerProxy(manager);
+                if (candidate.hasColorMatrix(GAIN_LAYER)) {
+                    gainLayerOccupied = true;
+                    Log.w(TAG, "Color matrix layer " + GAIN_LAYER + " is already in use");
+                    return false;
+                }
+                transformManager = candidate;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                gainLayerOccupied = true;
+                Log.w(TAG, "Cannot use the display color matrix", e);
+                return false;
             }
         }
-        var override = new BacklightRequest(
-                overrideSdrBacklight,
-                overrideSdrNits,
-                overrideBacklight,
-                overrideNits
-        );
-        var result = new BacklightOverrideState(override, gain, pref);
-        setLastBacklightOverride(result);
-        return result;
+        return true;
     }
 
-    public void setTransformGain(float gain) {
-        if (getPreference().duplicateApplicationWorkaround) {
-            gain = (float)Math.sqrt(gain);
-        }
-        final var dtm = getTransformManager();
-        if (dtm != null) {
-            // if (!dtm.needsLinearColorMatrix()) {
-            //     TODO: gamma gain
-            // }
-            final float[] mtx = {
+    synchronized boolean setDimmingGain(BacklightAdapterProxy current, float gain) {
+        return (gain == 1.0f || canDimDisplay(current)) && setTransformGain(gain);
+    }
+
+    synchronized boolean setTransformGain(float gain) {
+        if (appliedGain == gain) return true;
+        if (!hasGainControl()) return false;
+        try {
+            transformManager.setColorMatrix(GAIN_LAYER, gain == 1.0f ? null : new float[] {
                     gain, 0f, 0f, 0f,
                     0f, gain, 0f, 0f,
                     0f, 0f, gain, 0f,
                     0f, 0f, 0f, 1f
-            };
-            dtm.setColorMatrix(gainLayer, mtx);
+            });
+            appliedGain = gain;
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Log.w(TAG, "Could not update the display color matrix", e);
+            return false;
         }
     }
 
     private final class BinderService extends IBacklightOverrideService.Stub {
         @Override
-        public BacklightOverridePreference getPreference() throws RemoteException {
+        public BacklightOverridePreference getPreference() {
             return getPreferenceForBinder();
         }
 
         @Override
-        public void putPreference(BacklightOverridePreference pref) throws RemoteException {
+        public void putPreference(BacklightOverridePreference pref) {
             setPreference(pref);
         }
 
         @Override
-        public void registerBacklightOverrideStateListener(IBacklightOverrideStateListener listener) throws RemoteException {
-            addListener(listener);
+        public void registerBacklightOverrideStateListener(IBacklightOverrideStateListener listener) {
+            if (listener == null) return;
+            callbacks.addIfAbsent(listener);
+            scheduleCallback();
         }
 
         @Override
-        public void removeBacklightOverrideStateListener(IBacklightOverrideStateListener listener) throws RemoteException {
-            removeListener(listener);
+        public void removeBacklightOverrideStateListener(IBacklightOverrideStateListener listener) {
+            if (listener != null) callbacks.removeIf(it -> it.asBinder().equals(listener.asBinder()));
         }
     }
 }

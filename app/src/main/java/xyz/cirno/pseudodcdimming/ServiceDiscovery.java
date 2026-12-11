@@ -48,6 +48,7 @@ public class ServiceDiscovery {
                     _isVersionMismatch = true;
                     return null;
                 }
+                _isVersionMismatch = false;
                 return IBacklightOverrideService.Stub.asInterface(result2.service);
             }
         } catch (Exception e) {

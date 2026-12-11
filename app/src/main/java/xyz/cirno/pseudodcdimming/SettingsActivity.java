@@ -9,7 +9,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.RemoteException;
-import android.os.SystemClock;
 import android.preference.CheckBoxPreference;
 import android.preference.EditTextPreference;
 import android.preference.Preference;
@@ -35,12 +34,10 @@ public class SettingsActivity extends Activity {
     private static final int ERROR_SERVICE_NOT_FOUND = 0x2;
     private static final int ERROR_NO_PREFS = 0x1;
 
-    private BacklightRequest requestBacklight;
-    private BacklightRequest overrideBacklight;
-    private float gain;
+    private volatile Status latestStatus;
+    private Status renderedStatus;
 
-    private long lastNotificationTime = 0;
-    private long lastUpdatedNotificationTime = 0;
+    private record Status(BacklightRequest requested, BacklightRequest actual, float gain) {}
 
     @Override
     @SuppressLint("WorldReadableFiles")
@@ -62,10 +59,7 @@ public class SettingsActivity extends Activity {
         listener = new IBacklightOverrideStateListener.Stub() {
             @Override
             public void onBacklightUpdated(BacklightRequest request, BacklightRequest override, float gain) throws RemoteException {
-                lastNotificationTime = SystemClock.uptimeMillis();
-                requestBacklight = request;
-                overrideBacklight = override;
-                SettingsActivity.this.gain = gain;
+                latestStatus = new Status(request, override, gain);
             }
         };
         checkErrors();
@@ -127,9 +121,10 @@ public class SettingsActivity extends Activity {
                 .apply();
     }
     private void updateStatus() {
-        if (lastUpdatedNotificationTime == lastNotificationTime) return;
-        fragment.updateStatus(requestBacklight, overrideBacklight, gain);
-        lastUpdatedNotificationTime = lastNotificationTime;
+        var status = latestStatus;
+        if (status == null || status == renderedStatus) return;
+        fragment.updateStatus(status.requested, status.actual, status.gain);
+        renderedStatus = status;
     }
     @Override
     protected void onResume() {
@@ -197,7 +192,7 @@ public class SettingsActivity extends Activity {
                 minimumBrightnessPref.setOnPreferenceChangeListener((p, v) -> {
                     try {
                         final var fvalue = Float.parseFloat((String) v) / 100.0f;
-                        if (fvalue > 1.0f || fvalue < 0.0f) return false;
+                        if (!Float.isFinite(fvalue) || fvalue > 1.0f || fvalue < 0.0f) return false;
                         final var pref = service.getPreference();
                         pref.minimumOverrideBacklightLevel = fvalue;
                         service.putPreference(pref);
