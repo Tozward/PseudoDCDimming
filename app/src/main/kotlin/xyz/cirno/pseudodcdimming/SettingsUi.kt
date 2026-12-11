@@ -1,0 +1,419 @@
+package xyz.cirno.pseudodcdimming
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card as MiuixCard
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
+import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
+import top.yukonga.miuix.kmp.basic.Text as MiuixText
+import top.yukonga.miuix.kmp.basic.TextButton as MiuixButton
+import top.yukonga.miuix.kmp.basic.TextField as MiuixField
+import top.yukonga.miuix.kmp.basic.TopAppBar as MiuixTopAppBar
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.darkColorScheme as miuixDark
+import top.yukonga.miuix.kmp.theme.lightColorScheme as miuixLight
+import top.yukonga.miuix.kmp.window.WindowDialog
+import java.math.BigDecimal
+import java.math.RoundingMode
+
+class SettingsUi(private val activity: SettingsActivity) {
+    private var state by mutableStateOf<SettingsActivity.ScreenState?>(null)
+
+    fun attach() {
+        activity.enableEdgeToEdge()
+        activity.setContent {
+            val screen = state ?: return@setContent
+            val dark = isSystemInDarkTheme()
+            if (screen.miuix()) {
+                MiuixTheme(colors = if (dark) miuixDark() else miuixLight()) {
+                    SettingsPage(activity, screen, true)
+                }
+            } else {
+                MaterialTheme(colorScheme = if (dark) dynamicDarkColorScheme(activity)
+                    else dynamicLightColorScheme(activity)) {
+                    SettingsPage(activity, screen, false)
+                }
+            }
+        }
+    }
+
+    fun show(value: SettingsActivity.ScreenState) {
+        state = value
+    }
+}
+
+private enum class Editor { Percentage, Driver, Test }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.ScreenState, miuix: Boolean) {
+    var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
+    val title = stringResource(R.string.app_name)
+    val materialScroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val miuixScroll = MiuixScrollBehavior()
+    val page: @Composable (PaddingValues) -> Unit = { insets ->
+        val pref = state.preference()
+        Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = if (miuix) 18.dp else 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (state.errorTitle() != 0) {
+                    Group(miuix, error = true) {
+                        SettingRow(miuix, stringResource(state.errorTitle()), stringResource(state.errorMessage()))
+                    }
+                }
+                SectionLabel(miuix, stringResource(R.string.settings_header))
+                Group(miuix) {
+                    ToggleRow(miuix, stringResource(R.string.enable_title), null,
+                        pref?.enabled == true, state.editable(), activity::setEnabled)
+                    SettingRow(miuix, stringResource(R.string.minimum_brightness_title),
+                        pref?.let { percentage(it.minimumOverrideBacklightLevel) + "%" },
+                        enabled = state.editable(), action = { editor = Editor.Percentage })
+                    SettingRow(miuix, stringResource(R.string.set_by_driver_level),
+                        stringResource(R.string.driver_level_profile_summary),
+                        enabled = state.editable() && state.supportsCalibration(), action = { editor = Editor.Driver })
+                    ToggleRow(miuix, stringResource(R.string.gain_applied_twice_title),
+                        stringResource(R.string.gain_applied_twice_summary), pref?.duplicateApplicationWorkaround == true,
+                        state.editable(), activity::setDuplicateGain)
+                }
+                SectionLabel(miuix, stringResource(R.string.display_measurement))
+                Group(miuix) {
+                    SettingRow(miuix, stringResource(R.string.white_screen_test),
+                        stringResource(if (state.supportsCalibration()) R.string.white_screen_test_summary
+                            else R.string.white_screen_test_unavailable),
+                        enabled = state.supportsCalibration(), action = { editor = Editor.Test })
+                    val reading = state.lastTest()
+                    if (reading?.available == true) {
+                        SettingRow(miuix, stringResource(R.string.last_measurement), describeReading(reading))
+                    }
+                }
+                state.status()?.let { status ->
+                    SectionLabel(miuix, stringResource(R.string.status_header))
+                    Group(miuix) {
+                        SettingRow(miuix, stringResource(R.string.target_brightness_title), describeRequest(status.requested()))
+                        SettingRow(miuix, stringResource(R.string.hal_brightness_title), describeRequest(status.actual()))
+                        SettingRow(miuix, stringResource(R.string.gain_title), decimal(status.gain(), 5))
+                    }
+                }
+                SectionLabel(miuix, stringResource(R.string.appearance_title))
+                Group(miuix) {
+                    SettingRow(miuix, stringResource(R.string.appearance_title)) {
+                        SkinSelector(miuix, activity::useMiuix)
+                    }
+                }
+                SectionLabel(miuix, stringResource(R.string.about_title))
+                Group(miuix) {
+                    SettingRow(miuix, stringResource(R.string.version_title), BuildConfig.VERSION_NAME)
+                    val url = stringResource(R.string.project_url)
+                    SettingRow(miuix, stringResource(R.string.project_home_title), action = {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    })
+                }
+            }
+        }
+        editor?.let { active ->
+            key(active) {
+                BrightnessDialog(activity, state, miuix, active) { editor = null }
+            }
+        }
+    }
+    if (miuix) {
+        MiuixScaffold(
+            modifier = Modifier.nestedScroll(miuixScroll.nestedScrollConnection),
+            topBar = { MiuixTopAppBar(title, scrollBehavior = miuixScroll) },
+            content = page,
+        )
+    } else {
+        Scaffold(
+            modifier = Modifier.nestedScroll(materialScroll.nestedScrollConnection),
+            topBar = { LargeTopAppBar(title = { Text(title) }, scrollBehavior = materialScroll) },
+            content = page,
+        )
+    }
+}
+
+@Composable
+private fun SectionLabel(miuix: Boolean, label: String) {
+    if (miuix) {
+        MiuixText(label, Modifier.padding(start = 12.dp, top = 4.dp), fontSize = 14.sp,
+            fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    } else {
+        Text(label, Modifier.padding(start = 12.dp, top = 4.dp),
+            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+private fun Group(miuix: Boolean, error: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    if (miuix) {
+        MiuixCard(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp), content = content)
+    } else {
+        val color = if (error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerLow
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = color), content = content)
+    }
+}
+
+@Composable
+private fun SettingRow(
+    miuix: Boolean,
+    title: String,
+    detail: String? = null,
+    enabled: Boolean = true,
+    action: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val click = if (action == null) Modifier else Modifier.clickable(enabled = enabled, onClick = action)
+    val accessory = trailing ?: if (action != null) {
+        @Composable { ThemeText(miuix, "›", small = true) }
+    } else null
+    if (miuix) {
+        Row(click.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                MiuixText(title, color = MiuixTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .45f))
+                detail?.let { MiuixText(it, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary) }
+            }
+            accessory?.invoke()
+        }
+    } else {
+        ListItem(
+            modifier = click,
+            headlineContent = { Text(title, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .45f)) },
+            supportingContent = detail?.let { @Composable { Text(it) } },
+            trailingContent = accessory,
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+    }
+}
+
+@Composable
+private fun ToggleRow(miuix: Boolean, title: String, summary: String?, checked: Boolean, enabled: Boolean,
+                      onChange: (Boolean) -> Unit) {
+    Box(Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)) {
+        SettingRow(miuix, title, summary, enabled = enabled) {
+            if (miuix) MiuixSwitch(checked, onCheckedChange = null, enabled = enabled)
+            else Switch(checked, onCheckedChange = null, enabled = enabled)
+        }
+    }
+}
+
+@Composable
+private fun SkinSelector(miuix: Boolean, select: (Boolean) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Choice(miuix, "Material 3", selected = !miuix) { select(false) }
+        Choice(miuix, "miuix", selected = miuix) { select(true) }
+    }
+}
+
+@Composable
+private fun Choice(miuix: Boolean, title: String, selected: Boolean, click: () -> Unit) {
+    if (miuix) {
+        MiuixButton(text = title, onClick = click,
+            colors = if (selected) MiuixButtonDefaults.textButtonColorsPrimary()
+                     else MiuixButtonDefaults.textButtonColors(), minHeight = 42.dp,
+            insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp))
+    } else {
+        FilterChip(selected, click, label = { Text(title) })
+    }
+}
+
+@Composable
+private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity.ScreenState,
+                             miuix: Boolean, editor: Editor, close: () -> Unit) {
+    val defaultLevel = state.preference()?.minimumOverrideBacklightLevel ?: .07f
+    var percentInput by rememberSaveable { mutableStateOf(percentage(defaultLevel)) }
+    var driverInput by rememberSaveable { mutableStateOf("") }
+    var useDriver by rememberSaveable { mutableStateOf(editor == Editor.Driver) }
+    var currentReading by remember { mutableStateOf<CalibrationReading?>(null) }
+    var checkedReading by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val title = stringResource(when (editor) {
+        Editor.Percentage -> R.string.minimum_brightness_title
+        Editor.Driver -> R.string.set_by_driver_level
+        Editor.Test -> R.string.white_screen_test
+    })
+    val target = percentInput.replace(',', '.').toFloatOrNull()?.takeIf { it in 0f..100f }?.div(100f)
+    val driver = driverInput.toIntOrNull()?.takeIf { it in 1..(currentReading?.driverMaximum
+        ?.takeIf { max -> max > 0 } ?: 65535) }
+    val mapped = remember(driver, state.resumeCount(), state.lastTest()) {
+        driver?.let { CalibrationProfile.findHalBrightness(activity, it) }
+    }
+    val saving = editor == Editor.Percentage || (editor == Editor.Driver && mapped != null)
+    val canConfirm = when {
+        editor == Editor.Percentage -> state.editable() && target != null
+        saving -> state.editable() && mapped != null
+        useDriver -> state.supportsCalibration() && driver != null
+        else -> state.supportsCalibration() && target != null && target > 0f
+    }
+
+    if (editor != Editor.Percentage) {
+        LaunchedEffect(state.resumeCount(), state.supportsCalibration()) {
+            currentReading = withContext(Dispatchers.IO) { activity.readCalibration() }
+            checkedReading = true
+        }
+    }
+
+    val confirm: () -> Unit = {
+        focus.clearFocus()
+        if (saving) {
+            val threshold = if (useDriver) mapped else target
+            if (threshold != null && activity.setMinimum(threshold)) close()
+        } else if (useDriver) {
+            driver?.let(activity::testDriverLevel)
+        } else {
+            target?.let(activity::testPercentage)
+        }
+    }
+    val form: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (editor == Editor.Test) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Choice(miuix, stringResource(R.string.brightness_percentage), !useDriver) { useDriver = false }
+                    Choice(miuix, stringResource(R.string.driver_level), useDriver) { useDriver = true }
+                }
+            }
+            val inputLabel = stringResource(if (useDriver) R.string.driver_level else R.string.brightness_percent_label)
+            val input = if (useDriver) driverInput else percentInput
+            val onInput: (String) -> Unit = { value ->
+                if (useDriver && driverPattern.matches(value)) driverInput = value
+                if (!useDriver && percentagePattern.matches(value)) percentInput = value
+            }
+            val keyboard = KeyboardOptions(keyboardType = if (useDriver) KeyboardType.Number else KeyboardType.Decimal)
+            if (miuix) {
+                MiuixField(input, onInput, modifier = Modifier.fillMaxWidth(), label = inputLabel,
+                    keyboardOptions = keyboard, singleLine = true)
+            } else {
+                OutlinedTextField(input, onInput, modifier = Modifier.fillMaxWidth(),
+                    label = { Text(inputLabel) }, keyboardOptions = keyboard, singleLine = true)
+            }
+            if (useDriver && driver != null) {
+                ThemeText(miuix, if (mapped != null)
+                    stringResource(R.string.saved_mapping, percentage(mapped))
+                    else stringResource(R.string.mapping_missing), small = true)
+            }
+            if (editor != Editor.Percentage) {
+                val reading = currentReading
+                val live = if (reading?.available == true) describeReading(reading)
+                    else stringResource(if (checkedReading) R.string.reading_unavailable else R.string.loading_summary)
+                ThemeText(miuix, stringResource(R.string.current_measurement, live), small = true)
+                state.lastTest()?.takeIf { it.available }?.let {
+                    ThemeText(miuix, stringResource(R.string.previous_measurement, describeReading(it)), small = true)
+                }
+                ThemeText(miuix, stringResource(R.string.white_screen_exit_summary), small = true)
+            }
+        }
+    }
+    val cancelLabel = stringResource(android.R.string.cancel)
+    val confirmLabel = stringResource(if (saving) R.string.save_brightness else R.string.start_white_test)
+    if (miuix) {
+        WindowDialog(show = true, title = title, onDismissRequest = close) {
+            form()
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MiuixButton(cancelLabel, onClick = close, modifier = Modifier.weight(1f))
+                MiuixButton(confirmLabel, onClick = confirm, modifier = Modifier.weight(1f),
+                    enabled = canConfirm, colors = MiuixButtonDefaults.textButtonColorsPrimary())
+            }
+        }
+    } else {
+        AlertDialog(
+            onDismissRequest = close, title = { Text(title) },
+            text = { Box(Modifier.verticalScroll(rememberScrollState())) { form() } },
+            dismissButton = { TextButton(onClick = close) { Text(cancelLabel) } },
+            confirmButton = { Button(onClick = confirm, enabled = canConfirm) { Text(confirmLabel) } },
+        )
+    }
+}
+
+@Composable
+private fun ThemeText(miuix: Boolean, text: String, small: Boolean) {
+    if (miuix) MiuixText(text, fontSize = if (small) 14.sp else 17.sp,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    else Text(text, style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
+}
+
+private val percentagePattern = Regex("""\d{0,3}([.,]\d{0,4})?""")
+private val driverPattern = Regex("""\d{0,5}""")
+
+private fun percentage(value: Float) = decimal(value.toDouble() * 100, 4)
+private fun decimal(value: Float, digits: Int) = decimal(value.toDouble(), digits)
+
+private fun decimal(value: Double, digits: Int): String =
+    if (value.isFinite()) BigDecimal.valueOf(value).setScale(digits, RoundingMode.HALF_UP)
+        .stripTrailingZeros().toPlainString()
+    else "—"
+
+@Composable
+private fun describeRequest(request: BacklightRequest?): String =
+    if (request != null && request.backlightLevel >= 0f) {
+        "${percentage(request.backlightLevel)}% · ${decimal(request.backlightNits, 2)} cd/m²"
+    } else "—"
+
+@Composable
+private fun describeReading(reading: CalibrationReading): String {
+    val driver = if (reading.driverLevel < 0) stringResource(R.string.reading_unavailable)
+        else if (reading.driverMaximum > 0) "${reading.driverLevel}/${reading.driverMaximum}"
+        else reading.driverLevel.toString()
+    return "${percentage(reading.halBrightness)}% · ${decimal(reading.nits, 2)} cd/m² · ${stringResource(R.string.driver_level)} $driver"
+}

@@ -40,11 +40,14 @@ jobs:
         with:
           cache-provider: basic
 
-      - name: Install Android SDK 37
+      - name: Install Android SDK platforms
         if: ${{ !inputs.validated_run_id || !inputs.sign_compatibility_apk }}
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" && ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-37.0"
+          fi
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.1/android.jar" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-37.1"
           fi
 
       - name: Build and verify

@@ -125,7 +125,8 @@ public class XposedInit extends XposedModule {
         install(method, chain -> {
             var adapter = service.getAdapter(chain.getThisObject());
             if (adapter == null) return chain.proceed();
-            var update = service.calculate(adapter, (float) chain.getArg(0), (float) chain.getArg(1),
+            var calibration = service.calibrationSession();
+            var update = service.calculate(adapter, calibration, (float) chain.getArg(0), (float) chain.getArg(1),
                     (float) chain.getArg(2), (float) chain.getArg(3));
             boolean gainSetEarly = false;
             if (update.gain < 1.0f) {
@@ -158,7 +159,7 @@ public class XposedInit extends XposedModule {
                 if (gainSetEarly) service.setDimmingGain(adapter, service.lastUpdate().transformGain());
                 throw failure;
             }
-            service.finishBacklight(adapter, update, vendorArgument);
+            service.finishBacklight(adapter, calibration, update, vendorArgument);
             return result;
         });
     }
@@ -224,14 +225,17 @@ public class XposedInit extends XposedModule {
             var packageBinder = ServiceManager.getService("package");
             if (packageBinder == null) return chain.proceed();
             var pm = IPackageManager.Stub.asInterface(packageBinder);
-            if (!BuildConfig.APPLICATION_ID.equals(pm.getNameForUid(Binder.getCallingUid()))) return chain.proceed();
+            int uid = Binder.getCallingUid();
+            if (!BuildConfig.APPLICATION_ID.equals(pm.getNameForUid(uid))) return chain.proceed();
 
             var reply = (Parcel) chain.getArg(2);
             if (reply == null) return false;
+            service.authorizeClient(uid);
             var response = new ServiceDiscoveryResult();
             response.version = IBacklightOverrideService.VERSION;
             response.service = service.binderService.asBinder();
             response.remoteConfig = true;
+            response.supportsCalibration = true;
             response.writeToParcel(reply, Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
             return true;
         });

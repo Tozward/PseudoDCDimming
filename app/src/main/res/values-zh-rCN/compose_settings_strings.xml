@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_by_driver_level">按驱动等级设置</string>
+    <string name="driver_level_profile_summary">使用在当前面板上测得的等级</string>
+    <string name="display_measurement">屏幕测量</string>
+    <string name="white_screen_test">纯白屏幕测试</string>
+    <string name="white_screen_test_summary">指定测试亮度并观察屏幕</string>
+    <string name="white_screen_test_unavailable">重启以加载校准服务</string>
+    <string name="last_measurement">上次测试</string>
+    <string name="appearance_title">界面风格</string>
+    <string name="brightness_percentage">百分比</string>
+    <string name="brightness_percent_label">硬件亮度（%）</string>
+    <string name="driver_level">驱动等级（DBV）</string>
+    <string name="saved_mapping">当前面板对应 %1$s%%</string>
+    <string name="mapping_missing">先实测这个等级，再将它保存为阈值。</string>
+    <string name="reading_unavailable">无法读取</string>
+    <string name="current_measurement">当前回读 %1$s</string>
+    <string name="previous_measurement">上次测试 %1$s</string>
+    <string name="white_screen_exit_summary">在纯白画面使用系统返回手势结束测试。</string>
+    <string name="save_brightness">保存</string>
+    <string name="start_white_test">开始测试</string>
+</resources>

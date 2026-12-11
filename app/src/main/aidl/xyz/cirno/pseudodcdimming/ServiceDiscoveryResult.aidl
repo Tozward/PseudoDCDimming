@@ -8,4 +8,5 @@ parcelable ServiceDiscoveryResult {
     int version;
     IBinder service;
     boolean remoteConfig;
+    boolean supportsCalibration;
 }

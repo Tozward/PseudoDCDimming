@@ -10,10 +10,10 @@ import android.util.Log;
 public class ServiceDiscovery {
     public static final int TRANSACTION_SERVICE_DISCOVERY = 0x67000000 | 114514;
     private static final String TAG = "ServiceDiscovery";
-    private static final Result UNAVAILABLE = new Result(null, false, false);
+    private static final Result UNAVAILABLE = new Result(null, false, false, false);
     private static IBinder displayManager;
 
-    record Result(IBacklightOverrideService service, boolean versionMismatch, boolean remoteConfig) {}
+    record Result(IBacklightOverrideService service, boolean versionMismatch, boolean remoteConfig, boolean supportsCalibration) {}
 
     private static IBinder getDisplayManager() {
         if (displayManager == null || !displayManager.isBinderAlive()) {
@@ -39,10 +39,10 @@ public class ServiceDiscovery {
             var reply = ServiceDiscoveryResult.CREATOR.createFromParcel(resp);
             if (reply.version == 0) return UNAVAILABLE;
             if (reply.version != IBacklightOverrideService.VERSION) {
-                return new Result(null, true, false);
+                return new Result(null, true, false, false);
             }
             return new Result(IBacklightOverrideService.Stub.asInterface(reply.service),
-                    false, reply.remoteConfig);
+                    false, reply.remoteConfig, reply.supportsCalibration);
         } catch (RemoteException | RuntimeException e) {
             Log.w(TAG, "Could not discover the module service", e);
         } finally {

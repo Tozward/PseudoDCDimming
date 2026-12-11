@@ -1,12 +1,16 @@
 plugins {
     id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
     alias(libs.plugins.refine)
 }
 
 android {
     namespace 'xyz.cirno.pseudodcdimming'
-    compileSdk = 37
-    enableKotlin = false
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId "xyz.cirno.pseudodcdimming"
@@ -14,7 +18,7 @@ android {
         targetSdk 33
         // Keep the community version code so this test rollout can be reverted in place.
         versionCode 7
-        versionName "1.4.1"
+        versionName "1.5.0"
         resValue "string", "app_version_name", versionName
     }
 
@@ -28,6 +32,7 @@ android {
     buildFeatures {
         aidl true
         buildConfig true
+        compose true
         resValues true
     }
 
@@ -43,5 +48,11 @@ dependencies {
     compileOnly project(':hidden-api')
     compileOnly 'io.github.libxposed:api:102.0.0'
     implementation 'io.github.libxposed:service:102.0.0'
+    implementation platform('androidx.compose:compose-bom:2026.12.00')
+    implementation 'androidx.activity:activity-compose:1.13.0'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.ui:ui'
+    implementation 'top.yukonga.miuix.kmp:miuix-ui-android:0.9.4'
     testImplementation 'junit:junit:4.13.2'
 }

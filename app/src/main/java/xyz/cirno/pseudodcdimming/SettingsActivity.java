@@ -1,30 +1,24 @@
 package xyz.cirno.pseudodcdimming;
 
-import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.RemoteException;
-import android.preference.CheckBoxPreference;
-import android.preference.EditTextPreference;
-import android.preference.Preference;
-import android.preference.PreferenceFragment;
-import android.preference.SwitchPreference;
 import android.util.Log;
-import android.view.View;
-import android.widget.TextView;
 
-import java.util.Locale;
+import androidx.activity.ComponentActivity;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+
 import java.util.function.Consumer;
 
-@SuppressWarnings("deprecation")
-public class SettingsActivity extends Activity {
+public final class SettingsActivity extends ComponentActivity {
     private static final String TAG = "SettingsActivity";
+    private static final String APPEARANCE = "appearance";
     private final HandlerTimer updateTimer = new HandlerTimer(
-            new Handler(Looper.getMainLooper()), 100, this::updateStatus);
+            new Handler(Looper.getMainLooper()), 100, this::render);
     private final Runnable onRemoteServiceChanged = this::refreshSettings;
     private final IBacklightOverrideStateListener listener = new IBacklightOverrideStateListener.Stub() {
         @Override
@@ -34,29 +28,52 @@ public class SettingsActivity extends Activity {
         }
     };
 
-    private SettingsFragment fragment;
-    private IBacklightOverrideService service;
+    private final ActivityResultLauncher<Intent> calibrationLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                var data = result.getData();
+                if (result.getResultCode() == RESULT_OK && data != null) {
+                    var reading = new CalibrationReading();
+                    reading.halBrightness = data.getFloatExtra(CalibrationActivity.EXTRA_MEASURED_HAL, Float.NaN);
+                    reading.nits = data.getFloatExtra(CalibrationActivity.EXTRA_MEASURED_NITS, Float.NaN);
+                    reading.driverLevel = data.getIntExtra(CalibrationActivity.EXTRA_MEASURED_DBV, -1);
+                    reading.available = Float.isFinite(reading.halBrightness);
+                    lastTest = reading;
+                    render();
+                }
+            });
+
+    private SettingsUi ui;
+    private volatile IBacklightOverrideService service;
     private IBacklightOverrideService observedService;
     private SharedPreferences remoteConfig;
+    private BacklightOverridePreference preference;
     private volatile Status latestStatus;
-    private Status renderedStatus;
+    private CalibrationReading lastTest;
+    private boolean miuix;
+    private volatile boolean supportsCalibration;
+    private int errorTitle;
+    private int errorMessage;
+    private int resumeCount;
 
-    private record Status(BacklightRequest requested, BacklightRequest actual, float gain) {}
+    public record Status(BacklightRequest requested, BacklightRequest actual, float gain) {}
+
+    public record ScreenState(BacklightOverridePreference preference, boolean editable, boolean supportsCalibration,
+                              boolean miuix, int errorTitle, int errorMessage, Status status,
+                              CalibrationReading lastTest, int resumeCount) {}
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.settings_activity);
-        fragment = (SettingsFragment) getFragmentManager().findFragmentById(R.id.settings);
-        if (fragment == null) {
-            fragment = new SettingsFragment();
-            getFragmentManager().beginTransaction().replace(R.id.settings, fragment).commit();
-        }
+        miuix = getPreferences(MODE_PRIVATE).getBoolean(APPEARANCE, false);
+        ui = new SettingsUi(this);
+        ui.attach();
+        render();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        resumeCount++;
         ((ModuleApplication) getApplication()).addServiceListener(onRemoteServiceChanged);
         refreshSettings();
     }
@@ -71,18 +88,19 @@ public class SettingsActivity extends Activity {
     private void refreshSettings() {
         var discovery = ServiceDiscovery.discover();
         service = discovery.service();
-        BacklightOverridePreference preference = null;
+        preference = null;
         try {
             if (service != null) preference = service.getPreference();
         } catch (RemoteException | RuntimeException e) {
             service = null;
             Log.w(TAG, "Could not read the live module settings", e);
         }
+        supportsCalibration = service != null && discovery.supportsCalibration();
 
         remoteConfig = null;
         try {
             var config = ((ModuleApplication) getApplication()).getRemoteConfig();
-            // The old system_server service still has the exact settings before the soft restart.
+            // Import legacy preferences through the running service before the first restart.
             if (config != null && preference != null && !discovery.remoteConfig()
                     && config.getAll().isEmpty() && !writeConfig(config, preference)) {
                 Log.w(TAG, "Could not import the live legacy settings");
@@ -100,16 +118,22 @@ public class SettingsActivity extends Activity {
         } else if (remoteConfig == null) {
             setError(R.string.no_prefs_title, R.string.no_prefs_message);
         } else {
-            findViewById(R.id.errorBanner).setVisibility(View.GONE);
+            setError(0, 0);
         }
-        fragment.showSettings(preference, remoteConfig != null, service != null);
         startStatusUpdates();
     }
 
-    private void setError(int titleId, int messageId) {
-        ((TextView) findViewById(R.id.errorTitle)).setText(titleId);
-        ((TextView) findViewById(R.id.errorMessage)).setText(messageId);
-        findViewById(R.id.errorBanner).setVisibility(View.VISIBLE);
+    private void setError(int title, int message) {
+        errorTitle = title;
+        errorMessage = message;
+        render();
+    }
+
+    private void render() {
+        if (ui != null) {
+            ui.show(new ScreenState(preference, preference != null && remoteConfig != null,
+                    supportsCalibration, miuix, errorTitle, errorMessage, latestStatus, lastTest, resumeCount));
+        }
     }
 
     private static boolean writeConfig(SharedPreferences config, BacklightOverridePreference pref) {
@@ -123,17 +147,17 @@ public class SettingsActivity extends Activity {
     private boolean updatePreference(Consumer<BacklightOverridePreference> edit) {
         if (service == null || remoteConfig == null) return false;
 
-        BacklightOverridePreference preference;
+        BacklightOverridePreference next;
         try {
-            preference = service.getPreference();
+            next = service.getPreference();
         } catch (RemoteException | RuntimeException e) {
             Log.w(TAG, "Could not read the live module settings", e);
             setError(R.string.not_loaded_title, R.string.not_loaded_message);
             return false;
         }
-        edit.accept(preference);
+        edit.accept(next);
         try {
-            if (!writeConfig(remoteConfig, preference)) {
+            if (!writeConfig(remoteConfig, next)) {
                 setError(R.string.no_prefs_title, R.string.no_prefs_message);
                 return false;
             }
@@ -143,15 +167,53 @@ public class SettingsActivity extends Activity {
             return false;
         }
 
+        preference = next;
         try {
-            // A live update does not depend on the framework's remote preference notifications.
-            service.putPreference(preference);
-            findViewById(R.id.errorBanner).setVisibility(View.GONE);
+            service.putPreference(next);
+            setError(0, 0);
         } catch (RemoteException | RuntimeException e) {
             Log.w(TAG, "Settings were saved but could not be applied to the live module", e);
             setError(R.string.not_loaded_title, R.string.not_loaded_message);
         }
         return true;
+    }
+
+    public void setEnabled(boolean enabled) {
+        updatePreference(pref -> pref.enabled = enabled);
+    }
+
+    public void setDuplicateGain(boolean enabled) {
+        updatePreference(pref -> pref.duplicateApplicationWorkaround = enabled);
+    }
+
+    public boolean setMinimum(float level) {
+        return Float.isFinite(level) && level >= 0.0f && level <= 1.0f
+                && updatePreference(pref -> pref.minimumOverrideBacklightLevel = level);
+    }
+
+    public void useMiuix(boolean enabled) {
+        miuix = enabled;
+        getPreferences(MODE_PRIVATE).edit().putBoolean(APPEARANCE, enabled).apply();
+        render();
+    }
+
+    public CalibrationReading readCalibration() {
+        var current = service;
+        if (!supportsCalibration || current == null) return null;
+        try {
+            return current.getCalibrationReading();
+        } catch (RemoteException | RuntimeException e) {
+            Log.w(TAG, "Could not read calibration state", e);
+            return null;
+        }
+    }
+
+    public void testPercentage(float level) {
+        if (supportsCalibration) calibrationLauncher.launch(CalibrationActivity.createIntent(this, level));
+    }
+
+    public void testDriverLevel(int level) {
+        if (supportsCalibration) calibrationLauncher.launch(CalibrationActivity.createIntentForDriverLevel(this, level));
     }
 
     private void startStatusUpdates() {
@@ -178,92 +240,5 @@ public class SettingsActivity extends Activity {
             Log.w(TAG, "Could not unregister the status listener", e);
         }
         observedService = null;
-    }
-
-    private void updateStatus() {
-        var status = latestStatus;
-        if (status == null || status == renderedStatus) return;
-        fragment.updateStatus(status.requested, status.actual, status.gain);
-        renderedStatus = status;
-    }
-
-    public static class SettingsFragment extends PreferenceFragment {
-        private SwitchPreference enablePref;
-        private EditTextPreference minimumBrightnessPref;
-        private CheckBoxPreference gainAppliedTwicePref;
-
-        private Preference requestBacklightPref;
-        private Preference overrideBacklightPref;
-        private Preference gainPref;
-
-        @Override
-        public void onCreate(Bundle savedInstanceState) {
-            super.onCreate(savedInstanceState);
-            addPreferencesFromResource(R.xml.root_preferences);
-
-            final var activity = (SettingsActivity) getActivity();
-
-            enablePref = (SwitchPreference) findPreference("enable");
-            enablePref.setPersistent(false);
-            enablePref.setOnPreferenceChangeListener((p, value) ->
-                    activity.updatePreference(pref -> pref.enabled = (Boolean) value));
-
-            minimumBrightnessPref = (EditTextPreference) findPreference("minimum_brightness");
-            minimumBrightnessPref.setPersistent(false);
-            minimumBrightnessPref.setOnPreferenceChangeListener((p, value) -> {
-                final float minimum;
-                try {
-                    minimum = Float.parseFloat((String) value) / 100.0f;
-                } catch (NumberFormatException e) {
-                    return false;
-                }
-                if (!Float.isFinite(minimum) || minimum < 0.0f || minimum > 1.0f) return false;
-                if (!activity.updatePreference(pref -> pref.minimumOverrideBacklightLevel = minimum)) {
-                    return false;
-                }
-                updateMinimumBrightnessPreference(minimum);
-                return true;
-            });
-
-            gainAppliedTwicePref = (CheckBoxPreference) findPreference("gain_applied_twice");
-            gainAppliedTwicePref.setPersistent(false);
-            gainAppliedTwicePref.setOnPreferenceChangeListener((p, value) ->
-                    activity.updatePreference(pref -> pref.duplicateApplicationWorkaround = (Boolean) value));
-
-            requestBacklightPref = findPreference("request_brightness");
-            overrideBacklightPref = findPreference("actual_brightness");
-            gainPref = findPreference("gain");
-
-            findPreference("project_home").setOnPreferenceClickListener(p -> {
-                startActivity(new Intent(Intent.ACTION_VIEW,
-                        Uri.parse(getResources().getString(R.string.project_url))));
-                return true;
-            });
-        }
-
-        void showSettings(BacklightOverridePreference preference, boolean canSave, boolean canReadStatus) {
-            if (getPreferenceScreen() == null) return;
-            findPreference("settings").setEnabled(preference != null && canSave);
-            findPreference("status").setEnabled(canReadStatus);
-            if (preference == null) return;
-            enablePref.setChecked(preference.enabled);
-            updateMinimumBrightnessPreference(preference.minimumOverrideBacklightLevel);
-            gainAppliedTwicePref.setChecked(preference.duplicateApplicationWorkaround);
-        }
-
-        void updateStatus(BacklightRequest request, BacklightRequest effective, float gain) {
-            if (requestBacklightPref == null) return;
-            requestBacklightPref.setSummary(String.format(Locale.ROOT, "%.2f%% (%.2f cd/m²)",
-                    request.backlightLevel * 100, request.backlightNits));
-            overrideBacklightPref.setSummary(String.format(Locale.ROOT, "%.2f%% (%.2f cd/m²)",
-                    effective.backlightLevel * 100, effective.backlightNits));
-            gainPref.setSummary(String.format(Locale.ROOT, "%.5f", gain));
-        }
-
-        private void updateMinimumBrightnessPreference(float newValue) {
-            var text = String.format(Locale.ROOT, "%.2f", newValue * 100);
-            minimumBrightnessPref.setText(text);
-            minimumBrightnessPref.setSummary(text + "%");
-        }
     }
 }

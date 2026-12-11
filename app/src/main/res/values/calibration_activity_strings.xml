@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="calibration_test_primary_display">Open the test full screen on the phone’s main display.</string>
+    <string name="calibration_test_invalid_target">Choose a brightness above zero or a positive panel level.</string>
+    <string name="calibration_test_service_unavailable">The display calibration service is unavailable.</string>
+    <string name="calibration_test_dbv_range">The requested DBV exceeds the panel’s reported maximum.</string>
+    <string name="calibration_test_dbv_unreachable">The panel did not settle at the requested DBV. No mapping was saved.</string>
+    <string name="calibration_test_driver_unavailable">The panel driver could not report its current DBV. No mapping was saved.</string>
+    <string name="calibration_test_hal_unstable">The display did not settle at the requested brightness. No mapping was saved.</string>
+</resources>

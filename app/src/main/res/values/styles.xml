@@ -6,4 +6,11 @@
         <item name="android:windowLightNavigationBar">?android:isLightTheme</item>
         <item name="android:navigationBarColor">?android:colorBackground</item>
     </style>
+    <style name="CalibrationTheme" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
 </resources>

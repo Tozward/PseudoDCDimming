@@ -1,10 +1,15 @@
 package xyz.cirno.pseudodcdimming.xposed;
 
+import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Parcel;
 import android.os.RemoteException;
 import android.util.Log;
 
+import java.util.NoSuchElementException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -14,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import xyz.cirno.pseudodcdimming.BacklightOverridePreference;
 import xyz.cirno.pseudodcdimming.BacklightRequest;
+import xyz.cirno.pseudodcdimming.CalibrationReading;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideService;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideStateListener;
 
@@ -30,6 +36,10 @@ public class BacklightOverrideService {
     public final IBacklightOverrideService binderService = new BinderService();
     private final Runnable replayPreference = this::reapplyPreference;
     private final AtomicBoolean replayScheduled = new AtomicBoolean();
+    private final AtomicBoolean calibrationReplayRequested = new AtomicBoolean();
+    private final Set<Integer> authorizedClientUids = ConcurrentHashMap.newKeySet();
+
+    private volatile CalibrationSession calibration;
 
     private volatile BacklightAdapterProxy adapter;
     private volatile DisplayDeviceConfigProxy displayConfig;
@@ -61,6 +71,7 @@ public class BacklightOverrideService {
         displayConfig = config;
         last = BacklightOverrideState.INVALID;
         this.adapter = adapter;
+        invalidateCalibrationReading();
         if (persisted != null) {
             if (!DimmingPolicy.isValidLevel(persisted.minimumOverrideBacklightLevel)) {
                 persisted.minimumOverrideBacklightLevel = 0.0f;
@@ -90,7 +101,8 @@ public class BacklightOverrideService {
 
     void onPowerStateUpdated() {
         boolean ready = (displayGate.admission() & Os4DisplayGate.READY) != 0;
-        if (ready && !wasDisplayReady && preference.enabled) scheduleReplay();
+        if (ready && !wasDisplayReady && (preference.enabled || calibration != null
+                || calibrationReplayRequested.get())) scheduleReplay();
         wasDisplayReady = ready;
     }
 
@@ -99,6 +111,7 @@ public class BacklightOverrideService {
         if (current == null || !current.isDisplay(token)) return false;
         powerModeChanges.incrementAndGet();
         current.forget();
+        invalidateCalibrationReading();
         if (clearBefore) setTransformGain(1.0f);
         return true;
     }
@@ -114,6 +127,7 @@ public class BacklightOverrideService {
     void onDozeBrightnessApplied(long physicalId) {
         var current = adapter;
         if (current != null && current.isDisplay(physicalId) && !canDimDisplay(current)) {
+            invalidateCalibrationReading();
             setTransformGain(1.0f);
         }
     }
@@ -140,9 +154,10 @@ public class BacklightOverrideService {
     private void reapplyPreference() {
         replayScheduled.set(false);
         var current = adapter;
+        if (current == null || !canDimDisplay(current)) return;
         var latest = last;
-        if ((latest.dimmingAllowed && latest.effectivePreference == preference)
-                || current == null || !canDimDisplay(current)) return;
+        boolean forceReplay = calibrationReplayRequested.getAndSet(false);
+        if (!forceReplay && latest.dimmingAllowed && latest.effectivePreference == preference) return;
         current.reapplyLatestRequest();
     }
 
@@ -159,27 +174,38 @@ public class BacklightOverrideService {
         return last;
     }
 
-    BacklightOverrideState calculate(BacklightAdapterProxy current, float sdrLevel, float sdrNits,
-                                     float level, float nits) {
+    CalibrationSession calibrationSession() {
+        return calibration;
+    }
+
+    BacklightOverrideState calculate(BacklightAdapterProxy current, CalibrationSession session,
+                                     float sdrLevel, float sdrNits, float level, float nits) {
         var previous = last;
         var request = previous.request.matches(sdrLevel, sdrNits, level, nits)
                 ? previous.request : new BacklightRequest(sdrLevel, sdrNits, level, nits);
         var pref = preference;
-        boolean canDim = DimmingPolicy.isValidLevel(level) && canDimDisplay(current);
+        boolean canDim = session == null && DimmingPolicy.isValidLevel(level) && canDimDisplay(current);
         if (previous.matches(request, pref, canDim)) return previous;
         var config = displayConfig;
         return DimmingPolicy.adjust(request, pref, config == null ? Float.NaN
                 : config.minimumBacklightNits, canDim);
     }
 
-    void finishBacklight(BacklightAdapterProxy current, BacklightOverrideState state, boolean galleryHdrBoost) {
+    void finishBacklight(BacklightAdapterProxy current, CalibrationSession sessionAtEntry,
+                         BacklightOverrideState state, boolean galleryHdrBoost) {
+        boolean changed;
+        boolean calibrationChanged;
         synchronized (this) {
             if (adapter != current) return;
+            var activeSession = calibration;
+            calibrationChanged = sessionAtEntry != activeSession;
             int admission = DimmingPolicy.isValidLevel(state.request.backlightLevel)
                     ? displayAdmission(current) : 0;
-            if ((admission & Os4DisplayGate.READY) != 0) {
+            boolean ready = (admission & Os4DisplayGate.READY) != 0;
+            boolean unmodified = state.overrideRequest == state.request;
+            if (ready && activeSession == null) {
                 setTransformGain(state.transformGain());
-            } else if (state.overrideRequest == state.request) {
+            } else if (unmodified) {
                 // Clear only after the panel has received unmodified brightness.
                 setTransformGain(1.0f);
             }
@@ -188,10 +214,114 @@ public class BacklightOverrideService {
             } else {
                 current.forget();
             }
-            if (last == state) return;
-            last = state;
+            if (activeSession != null) {
+                activeSession.reading = !calibrationChanged && ready && unmodified
+                        && appliedGain == 1.0f ? state.overrideRequest : BacklightRequest.INVALID;
+            }
+            changed = last != state;
+            if (changed) last = state;
         }
-        scheduleCallback();
+        if (calibrationChanged) requestCalibrationReplay();
+        if (changed) scheduleCallback();
+    }
+
+    void authorizeClient(int uid) {
+        authorizedClientUids.add(uid);
+    }
+
+    private boolean beginCalibration(IBinder owner, int uid) {
+        if (owner == null || displayHandler == null) return false;
+        synchronized (this) {
+            if (adapter == null) return false;
+            var current = calibration;
+            if (current != null) return current.uid == uid && current.owner.equals(owner);
+            var session = new CalibrationSession(owner, uid);
+            try {
+                owner.linkToDeath(session, 0);
+            } catch (RemoteException e) {
+                return false;
+            }
+            calibration = session;
+        }
+        requestCalibrationReplay();
+        return true;
+    }
+
+    private void endCalibration(CalibrationSession session, boolean unlink) {
+        synchronized (this) {
+            if (calibration != session) return;
+            calibration = null;
+        }
+        if (unlink) {
+            try {
+                session.owner.unlinkToDeath(session, 0);
+            } catch (NoSuchElementException ignored) {
+                // The owner may already be dead.
+            }
+        }
+        requestCalibrationReplay();
+    }
+
+    private void requestCalibrationReplay() {
+        calibrationReplayRequested.set(true);
+        scheduleReplay();
+    }
+
+    private void invalidateCalibrationReading() {
+        if (calibration == null) return;
+        synchronized (this) {
+            var session = calibration;
+            if (session != null) session.reading = BacklightRequest.INVALID;
+        }
+    }
+
+    private CalibrationReading readCalibration(int uid) {
+        var current = adapter;
+        var session = calibration;
+        var request = acceptedCalibrationRequest(current, session, uid);
+        var reading = new CalibrationReading();
+        reading.halBrightness = Float.NaN;
+        reading.nits = Float.NaN;
+        if (request == null) return reading;
+
+        int driverLevel = PanelBacklight.readLevel();
+        int driverMaximum = PanelBacklight.readMaximum();
+        if (request != acceptedCalibrationRequest(current, session, uid)) return reading;
+
+        reading.halBrightness = request.sdrBacklightLevel;
+        reading.nits = request.sdrBacklightNits;
+        reading.driverLevel = driverLevel;
+        reading.driverMaximum = driverMaximum;
+        reading.available = true;
+        return reading;
+    }
+
+    private synchronized BacklightRequest acceptedCalibrationRequest(
+            BacklightAdapterProxy current, CalibrationSession session, int uid) {
+        if (current == null || session != calibration || !current.hasRequestToReplay()
+                || !canDimDisplay(current)
+                || (session != null && session.uid != uid)) return null;
+
+        var request = session == null ? last.overrideRequest : session.reading;
+        return DimmingPolicy.isValidLevel(request.sdrBacklightLevel)
+                && Float.isFinite(request.sdrBacklightNits) && request.sdrBacklightNits >= 0.0f
+                ? request : null;
+    }
+
+    final class CalibrationSession implements IBinder.DeathRecipient {
+        private final IBinder owner;
+        private final int uid;
+        private BacklightRequest reading = BacklightRequest.INVALID;
+
+        private CalibrationSession(IBinder owner, int uid) {
+            this.owner = owner;
+            this.uid = uid;
+        }
+
+        @Override
+        public void binderDied() {
+            endCalibration(this, false);
+        }
     }
 
     private void scheduleCallback() {
@@ -249,7 +379,7 @@ public class BacklightOverrideService {
     }
 
     synchronized boolean setDimmingGain(BacklightAdapterProxy current, float gain) {
-        return (gain == 1.0f || canDimDisplay(current)) && setTransformGain(gain);
+        return (gain == 1.0f || (calibration == null && canDimDisplay(current))) && setTransformGain(gain);
     }
 
     synchronized boolean setTransformGain(float gain) {
@@ -279,6 +409,15 @@ public class BacklightOverrideService {
 
     private final class BinderService extends IBacklightOverrideService.Stub {
         @Override
+        public boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (code >= IBinder.FIRST_CALL_TRANSACTION && code <= IBinder.LAST_CALL_TRANSACTION
+                    && !authorizedClientUids.contains(Binder.getCallingUid())) {
+                throw new SecurityException("Caller is not the module application");
+            }
+            return super.onTransact(code, data, reply, flags);
+        }
+
+        @Override
         public BacklightOverridePreference getPreference() {
             return getPreferenceForBinder();
         }
@@ -298,6 +437,24 @@ public class BacklightOverrideService {
         @Override
         public void removeBacklightOverrideStateListener(IBacklightOverrideStateListener listener) {
             if (listener != null) callbacks.removeIf(it -> it.asBinder().equals(listener.asBinder()));
+        }
+
+        @Override
+        public CalibrationReading getCalibrationReading() {
+            return readCalibration(Binder.getCallingUid());
+        }
+
+        @Override
+        public boolean startCalibration(IBinder owner) {
+            return beginCalibration(owner, Binder.getCallingUid());
+        }
+
+        @Override
+        public void stopCalibration(IBinder owner) {
+            var session = calibration;
+            if (session != null && session.uid == Binder.getCallingUid() && session.owner.equals(owner)) {
+                endCalibration(session, true);
+            }
         }
     }
 }

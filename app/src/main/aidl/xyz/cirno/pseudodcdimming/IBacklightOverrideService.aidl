@@ -3,6 +3,7 @@ package xyz.cirno.pseudodcdimming;
 
 import xyz.cirno.pseudodcdimming.IBacklightOverrideStateListener;
 import xyz.cirno.pseudodcdimming.BacklightOverridePreference;
+import xyz.cirno.pseudodcdimming.CalibrationReading;
 
 interface IBacklightOverrideService {
     const int VERSION = 3;
@@ -11,4 +12,7 @@ interface IBacklightOverrideService {
 
     void registerBacklightOverrideStateListener(IBacklightOverrideStateListener listener);
     void removeBacklightOverrideStateListener(IBacklightOverrideStateListener listener);
+    CalibrationReading getCalibrationReading();
+    boolean startCalibration(IBinder owner);
+    void stopCalibration(IBinder owner);
 }
