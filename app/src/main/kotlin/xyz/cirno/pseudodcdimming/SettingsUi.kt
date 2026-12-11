@@ -29,7 +29,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -196,7 +196,7 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
         val materialScroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         Scaffold(
             modifier = Modifier.nestedScroll(materialScroll.nestedScrollConnection),
-            topBar = { LargeTopAppBar(title = { Text(title) }, scrollBehavior = materialScroll) },
+            topBar = { MediumTopAppBar(title = { Text(title) }, scrollBehavior = materialScroll) },
             content = page,
         )
     }
@@ -368,12 +368,18 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
                 if (percentagePattern.matches(value)) percentInput = value
             }
             val keyboard = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            val precisionHint = stringResource(R.string.brightness_precision_hint)
             if (miuix) {
-                MiuixField(percentInput, onInput, modifier = Modifier.fillMaxWidth(), label = inputLabel,
-                    keyboardOptions = keyboard, singleLine = true)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MiuixField(percentInput, onInput, modifier = Modifier.fillMaxWidth(), label = inputLabel,
+                        keyboardOptions = keyboard, singleLine = true)
+                    MiuixText(precisionHint, modifier = Modifier.padding(start = 12.dp), fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
             } else {
                 OutlinedTextField(percentInput, onInput, modifier = Modifier.fillMaxWidth(),
-                    label = { Text(inputLabel) }, keyboardOptions = keyboard, singleLine = true)
+                    label = { Text(inputLabel) }, supportingText = { Text(precisionHint) },
+                    keyboardOptions = keyboard, singleLine = true)
             }
             if (!saving) {
                 val reading = currentReading
