@@ -16,6 +16,7 @@ By limiting the minimum brightness and scaling down the output signal through a 
 
 ## Limitations
 
+* Dimming and calibration target the primary built-in display. Support for secondary internal panels on foldables is outside the current implementation.
 * Rely heavily on the manufacturer's calibration of screen brightness controls and response curves. If the manufacturer uses different response curves during calibration, or the brightness control has non-linear behavior, it may affect the display quality after turning on the module;
 * May conflict with other color transform functions;
 * May conflict with HDR content.

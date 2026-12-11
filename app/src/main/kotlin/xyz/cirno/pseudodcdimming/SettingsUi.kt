@@ -1,7 +1,9 @@
 package xyz.cirno.pseudodcdimming
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
@@ -178,7 +180,11 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
                     SettingRow(miuix, stringResource(R.string.version_title), BuildConfig.VERSION_NAME)
                     val url = stringResource(R.string.project_url)
                     SettingRow(miuix, stringResource(R.string.project_home_title), action = {
-                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        try {
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(activity, R.string.project_home_unavailable, Toast.LENGTH_SHORT).show()
+                        }
                     })
                 }
             }

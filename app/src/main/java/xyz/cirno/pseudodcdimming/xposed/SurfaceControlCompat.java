@@ -6,7 +6,10 @@ import android.view.SurfaceControl$StaticDisplayInfo;
 import android.view.SurfaceControlHidden34;
 import android.view.SurfaceControlHiddenUpto33;
 
+import androidx.annotation.Nullable;
+
 public class SurfaceControlCompat {
+    @Nullable
     public static SurfaceControl$StaticDisplayInfo getStaticDisplayInfo(IBinder displayToken) {
         if (Build.VERSION.SDK_INT >= 34) {
             var dc = DisplayControlProxy.getInstance();
@@ -15,7 +18,7 @@ public class SurfaceControlCompat {
                     return SurfaceControlHidden34.getStaticDisplayInfo(physicalDisplayId);
                 }
             }
-            throw new RuntimeException("Display token not found: " + displayToken);
+            return null;
         } else {
             return SurfaceControlHiddenUpto33.getStaticDisplayInfo(displayToken);
         }

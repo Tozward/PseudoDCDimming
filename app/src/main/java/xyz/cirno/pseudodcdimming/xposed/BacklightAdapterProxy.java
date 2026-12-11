@@ -18,6 +18,7 @@ final class BacklightAdapterProxy {
     private final Method setBacklightMethod;
     private final Field requestedState;
     private final Field committedState;
+    private final PanelBacklight panelBacklight = new PanelBacklight();
     private volatile boolean hasHdrLayers;
 
     BacklightAdapterProxy(Object adapter, Object displayDevice, IBinder token, long physicalId,
@@ -45,6 +46,10 @@ final class BacklightAdapterProxy {
 
     boolean isDisplay(long candidateId) {
         return physicalId == candidateId;
+    }
+
+    PanelBacklight.Reading readPanelBacklight() {
+        return panelBacklight.read();
     }
 
     boolean hasHdrLayers() {

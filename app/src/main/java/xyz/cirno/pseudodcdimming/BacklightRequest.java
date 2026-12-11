@@ -1,5 +1,6 @@
 package xyz.cirno.pseudodcdimming;
 
+import android.os.BadParcelableException;
 import android.os.Parcel;
 import android.os.Parcelable;
 
@@ -9,6 +10,7 @@ import net.jcip.annotations.Immutable;
 
 @Immutable
 public final class BacklightRequest implements Parcelable {
+    private static final int PARCEL_SIZE = Integer.BYTES + 4 * Float.BYTES;
     public final float sdrBacklightLevel;
     public final float sdrBacklightNits;
     public final float backlightLevel;
@@ -30,31 +32,29 @@ public final class BacklightRequest implements Parcelable {
 
     public static final BacklightRequest INVALID = new BacklightRequest(Float.NaN, Float.NaN, Float.NaN, Float.NaN);
 
-    // can't use AIDL source generator because we need to make it immutable (shrug
     public static final Creator<BacklightRequest> CREATOR = new Creator<>() {
         @Override
         public BacklightRequest createFromParcel(Parcel in) {
-            final var pos0 = in.dataPosition();
-            final var size = in.readInt();
-            float _backlightLevel = 0.0f;
-            float _backlightNits = 0.0f;
-            float _sdrBacklightLevel = 0.0f;
-            float _sdrBacklightNits = 0.0f;
-
-            if (size < 0) return INVALID;
-            try {
-                _backlightLevel = in.readFloat();
-                if (in.dataPosition() - pos0 >= size) return INVALID;
-                _backlightNits = in.readFloat();
-                if (in.dataPosition() - pos0 >= size) return INVALID;
-                _sdrBacklightLevel = in.readFloat();
-                if (in.dataPosition() - pos0 >= size) return INVALID;
-                _sdrBacklightNits = in.readFloat();
-                if (in.dataPosition() - pos0 > size) return INVALID;
-            } finally {
-                in.setDataPosition(pos0 + size);
+            int available = in.dataAvail();
+            if (available < Integer.BYTES) {
+                throw new BadParcelableException("Missing backlight request size");
             }
-            return new BacklightRequest(_sdrBacklightLevel, _sdrBacklightNits, _backlightLevel, _backlightNits);
+            int start = in.dataPosition();
+            int size = in.readInt();
+            if (size < Integer.BYTES || size > available) {
+                throw new BadParcelableException("Invalid backlight request size");
+            }
+            int end = start + size;
+            try {
+                if (size < PARCEL_SIZE) return INVALID;
+                float level = in.readFloat();
+                float nits = in.readFloat();
+                float sdrLevel = in.readFloat();
+                float sdrNits = in.readFloat();
+                return new BacklightRequest(sdrLevel, sdrNits, level, nits);
+            } finally {
+                in.setDataPosition(end);
+            }
         }
 
         @Override

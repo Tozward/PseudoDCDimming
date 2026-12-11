@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
 import android.util.Log;
@@ -78,10 +79,13 @@ public final class SettingsActivity extends ComponentActivity {
         Connection connection; // Settings worker only.
     }
 
-    private final class StatusSubscription extends IBacklightOverrideStateListener.Stub {
+    private final class StatusSubscription extends IBacklightOverrideStateListener.Stub
+            implements IBinder.DeathRecipient {
         private final Session session;
         private final IBacklightOverrideService service;
         private volatile Status latest;
+        private volatile boolean disconnected;
+        private boolean watching; // Settings worker only.
 
         StatusSubscription(Session session, IBacklightOverrideService service) {
             this.session = session;
@@ -90,8 +94,20 @@ public final class SettingsActivity extends ComponentActivity {
 
         @Override
         public void onBacklightUpdated(BacklightRequest request, BacklightRequest override, float gain) {
+            if (disconnected) return;
             latest = new Status(request, override, gain);
             if (activeSession == session && session.subscription == this) updateTimer.request();
+        }
+
+        @Override
+        public void binderDied() {
+            if (disconnected) return;
+            disconnected = true;
+            mainHandler.post(() -> {
+                if (activeSession != session || session.subscription != this) return;
+                renderStatus();
+                refreshSettings();
+            });
         }
     }
 
@@ -250,7 +266,7 @@ public final class SettingsActivity extends ComponentActivity {
         if (ui == null) return;
         var session = activeSession;
         var subscription = session == null ? null : session.subscription;
-        ui.showStatus(subscription == null ? null : subscription.latest);
+        ui.showStatus(subscription == null || subscription.disconnected ? null : subscription.latest);
     }
 
     private void updatePreference(Consumer<BacklightOverridePreference> edit, Consumer<SaveResult> completed) {
@@ -365,17 +381,21 @@ public final class SettingsActivity extends ComponentActivity {
 
     private void startStatusUpdates(Session session, IBacklightOverrideService service) {
         var current = session.subscription;
-        if (current != null && service != null && current.service.asBinder().equals(service.asBinder())) return;
+        if (current != null && !current.disconnected && service != null
+                && current.service.asBinder().equals(service.asBinder())) return;
         stopStatusUpdates(session);
         if (activeSession != session || service == null) return;
 
         var subscription = new StatusSubscription(session, service);
         session.subscription = subscription;
         try {
+            service.asBinder().linkToDeath(subscription, 0);
+            subscription.watching = true;
             service.registerBacklightOverrideStateListener(subscription);
         } catch (RemoteException | RuntimeException e) {
             Log.w(TAG, "Could not register the status listener", e);
-            stopStatusUpdates(session);
+            if (service.asBinder().isBinderAlive()) stopStatusUpdates(session);
+            else subscription.binderDied();
         }
         if (activeSession != session) stopStatusUpdates(session);
     }
@@ -384,6 +404,8 @@ public final class SettingsActivity extends ComponentActivity {
         var subscription = session.subscription;
         if (subscription == null) return;
         session.subscription = null;
+        if (subscription.watching) subscription.service.asBinder().unlinkToDeath(subscription, 0);
+        if (subscription.disconnected) return;
         try {
             subscription.service.removeBacklightOverrideStateListener(subscription);
         } catch (RemoteException | RuntimeException e) {

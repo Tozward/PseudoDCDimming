@@ -1,23 +1,21 @@
 package xyz.cirno.pseudodcdimming.xposed;
 
-import android.content.pm.IPackageManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
-import android.os.ServiceManager;
 import android.util.Log;
 import android.view.Display;
 
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 import io.github.libxposed.api.XposedInterface.Chain;
 import io.github.libxposed.api.XposedModule;
 import xyz.cirno.pseudodcdimming.BacklightOverridePreference;
-import xyz.cirno.pseudodcdimming.BuildConfig;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideService;
 import xyz.cirno.pseudodcdimming.ServiceDiscovery;
 import xyz.cirno.pseudodcdimming.ServiceDiscoveryResult;
@@ -57,27 +55,43 @@ public class XposedInit extends XposedModule {
         var backlightAdapter = Reflect.type(loader, DISPLAY_ADAPTER + "$BacklightAdapter");
         var surfaceControlProxy = Reflect.type(loader, DISPLAY_ADAPTER + "$SurfaceControlProxy");
         var systemProperties = Reflect.type(loader, "android.os.SystemProperties");
-        var version = Reflect.method(systemProperties, "get", String.class)
+        var version = (String) Reflect.method(systemProperties, "get", String.class)
                 .invoke(null, "ro.mi.os.version.name");
-        boolean hyperOs4 = "OS4.0".equals(version);
+        boolean hyperOs4 = HyperOsVersion.isOs4(version);
         var hookTarget = findBacklightMethod(backlightAdapter, hyperOs4);
 
-        var controllerClass = hyperOs4
-                ? Reflect.type(loader, "com.android.server.display.DisplayPowerController") : null;
-        var displayGate = hyperOs4 ? new Os4DisplayGate(controllerClass) : null;
-        var service = new BacklightOverrideService(loader, displayGate, preference);
+        Os4DisplayGate displayGate = null;
+        Class<?> controllerClass = null;
+        if (hyperOs4) {
+            try {
+                controllerClass = Reflect.type(loader, "com.android.server.display.DisplayPowerController");
+                displayGate = new Os4DisplayGate(controllerClass);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                log(Log.WARN, TAG, "HyperOS display readiness is unavailable, keeping native brightness", e);
+                return;
+            }
+        }
+        // Input matrix copying has been verified on OS4.0 only.
+        var service = new BacklightOverrideService(loader, displayGate, preference, "OS4.0".equals(version));
+        if (displayGate != null) {
+            try {
+                displayGate.observe(this, service);
+            } catch (RuntimeException | LinkageError e) {
+                log(Log.WARN, TAG, "Could not observe HyperOS display readiness, keeping native brightness", e);
+                return;
+            }
+        }
         boolean separateDozeBrightness = displayGate != null && hookDozeBrightness(loader, service);
         if (displayGate != null) {
-            displayGate.observe(this, controllerClass, service);
             try {
                 service.setCalibrationBrightness(new Os4CalibrationBrightness(this, loader, controllerClass, service));
             } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 log(Log.WARN, TAG, "Native temporary brightness is unavailable for calibration", e);
             }
-            hookHdrLayers(loader, service);
             hookCommittedOn(loader, service);
             hookEarlyScreenExit(loader, service);
         }
+        if (hyperOs4 || Build.VERSION.SDK_INT >= 33) hookHdrLayers(loader, service);
         hookDisplayDevice(loader, localDisplayAdapter, localDisplayDevice, hookTarget, service);
         hookPowerMode(surfaceControlProxy, separateDozeBrightness, service);
         hookBacklight(hookTarget, service);
@@ -138,8 +152,15 @@ public class XposedInit extends XposedModule {
             // Reuse the platform listener before HBM applies its screen-coverage threshold.
             var listener = Reflect.type(loader,
                     "com.android.server.display.HighBrightnessModeController$HdrListener");
-            install(Reflect.method(listener, "onHdrInfoChanged", IBinder.class,
-                    int.class, int.class, int.class, int.class, float.class), chain -> {
+            Method callback;
+            try {
+                callback = Reflect.method(listener, "onHdrInfoChanged", IBinder.class,
+                        int.class, int.class, int.class, int.class, float.class);
+            } catch (NoSuchMethodException e) {
+                callback = Reflect.method(listener, "onHdrInfoChanged", IBinder.class,
+                        int.class, int.class, int.class, int.class);
+            }
+            install(callback, chain -> {
                 boolean changed = service.onHdrLayersChanged((IBinder) chain.getArg(0), (int) chain.getArg(1));
                 try {
                     return chain.proceed();
@@ -279,7 +300,7 @@ public class XposedInit extends XposedModule {
     private static Method findBacklightMethod(Class<?> adapter, boolean hyperOs4) throws NoSuchMethodException {
         if (hyperOs4) {
             try {
-                var method = Reflect.method(adapter, "setBacklight",
+                var method = findBacklightOverload(adapter,
                         float.class, float.class, float.class, float.class, boolean.class);
                 Log.i(TAG, "HyperOS 4 detected, using five-argument backlight hook");
                 return method;
@@ -287,7 +308,16 @@ public class XposedInit extends XposedModule {
                 Log.w(TAG, "HyperOS 4 backlight overload is unavailable", e);
             }
         }
-        return Reflect.method(adapter, "setBacklight", float.class, float.class, float.class, float.class);
+        return findBacklightOverload(adapter, float.class, float.class, float.class, float.class);
+    }
+
+    private static Method findBacklightOverload(Class<?> adapter, Class<?>... parameters)
+            throws NoSuchMethodException {
+        var method = Reflect.method(adapter, "setBacklight", parameters);
+        if (method.getReturnType() != void.class || Modifier.isStatic(method.getModifiers())) {
+            throw new NoSuchMethodException(method.toString());
+        }
+        return method;
     }
 
     private static boolean isInternalDisplay(Object staticInfo, Field isInternal, IBinder token, ClassLoader loader)
@@ -304,17 +334,12 @@ public class XposedInit extends XposedModule {
         var binderServiceClass = Reflect.type(loader, "com.android.server.display.DisplayManagerService$BinderService");
         var displayStub = Reflect.type(loader, "android.hardware.display.IDisplayManager$Stub");
         install(Reflect.method(displayStub, "onTransact", int.class, Parcel.class, Parcel.class, int.class), chain -> {
-            if (chain.getThisObject().getClass() != binderServiceClass
-                    || (int) chain.getArg(0) != ServiceDiscovery.TRANSACTION_SERVICE_DISCOVERY) return chain.proceed();
-            var packageBinder = ServiceManager.getService("package");
-            if (packageBinder == null) return chain.proceed();
-            var pm = IPackageManager.Stub.asInterface(packageBinder);
-            int uid = Binder.getCallingUid();
-            if (!BuildConfig.APPLICATION_ID.equals(pm.getNameForUid(uid))) return chain.proceed();
+            if ((int) chain.getArg(0) != ServiceDiscovery.TRANSACTION_SERVICE_DISCOVERY
+                    || chain.getThisObject().getClass() != binderServiceClass) return chain.proceed();
 
             var reply = (Parcel) chain.getArg(2);
             if (reply == null) return false;
-            service.authorizeClient(uid);
+            if (!service.isModuleCaller(Binder.getCallingUid())) return chain.proceed();
             var response = new ServiceDiscoveryResult();
             response.version = IBacklightOverrideService.VERSION;
             response.service = service.binderService.asBinder();

@@ -3,6 +3,8 @@ package xyz.cirno.pseudodcdimming.xposed;
 import android.view.Display;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -24,6 +26,7 @@ final class Os4DisplayGate {
     private final int reportedOn;
     private final Field onUnblocker;
     private final Field waitingForDoze;
+    private final Method updatePowerState;
     private volatile Object controller;
 
     Object controller() {
@@ -31,26 +34,40 @@ final class Os4DisplayGate {
     }
 
     Os4DisplayGate(Class<?> controllerClass) throws ReflectiveOperationException {
-        displayId = Reflect.field(controllerClass, "mDisplayId");
-        powerRequest = Reflect.field(controllerClass, "mPowerRequest");
+        displayId = instanceField(controllerClass, "mDisplayId", int.class);
+        powerRequest = instanceField(controllerClass, "mPowerRequest", null);
         var requestClass = powerRequest.getType();
-        policy = Reflect.field(requestClass, "policy");
+        policy = instanceField(requestClass, "policy", int.class);
         dimPolicy = Reflect.field(requestClass, "POLICY_DIM").getInt(null);
         brightPolicy = Reflect.field(requestClass, "POLICY_BRIGHT").getInt(null);
-        controllerEarly = Reflect.field(controllerClass, "mScreenActiveEarly");
-        requestEarly = Reflect.field(requestClass, "mScreenActiveEarly");
-        powerState = Reflect.field(controllerClass, "mPowerState");
-        stateEarly = Reflect.field(powerState.getType(), "mScreenActiveEarly");
-        fadeLevel = Reflect.field(powerState.getType(), "mColorFadeLevel");
-        reportedState = Reflect.field(controllerClass, "mReportedScreenStateToPolicy");
+        controllerEarly = instanceField(controllerClass, "mScreenActiveEarly", boolean.class);
+        requestEarly = instanceField(requestClass, "mScreenActiveEarly", boolean.class);
+        powerState = instanceField(controllerClass, "mPowerState", null);
+        stateEarly = instanceField(powerState.getType(), "mScreenActiveEarly", boolean.class);
+        fadeLevel = instanceField(powerState.getType(), "mColorFadeLevel", float.class);
+        reportedState = instanceField(controllerClass, "mReportedScreenStateToPolicy", int.class);
         reportedOn = Reflect.field(controllerClass, "REPORTED_TO_POLICY_SCREEN_ON").getInt(null);
-        onUnblocker = Reflect.field(controllerClass, "mPendingScreenOnUnblocker");
-        waitingForDoze = Reflect.field(controllerClass, "mWaitingForScreenOnFromDozeReady");
+        onUnblocker = instanceField(controllerClass, "mPendingScreenOnUnblocker", null);
+        waitingForDoze = instanceField(controllerClass, "mWaitingForScreenOnFromDozeReady", boolean.class);
+        updatePowerState = Reflect.method(controllerClass, "updatePowerState");
+        if (updatePowerState.getReturnType() != void.class || Modifier.isStatic(updatePowerState.getModifiers())) {
+            throw new NoSuchMethodException(controllerClass.getName() + ".updatePowerState");
+        }
     }
 
-    void observe(XposedInterface xposed, Class<?> controllerClass, BacklightOverrideService service)
-            throws NoSuchMethodException {
-        xposed.hook(Reflect.method(controllerClass, "updatePowerState"))
+    private static Field instanceField(Class<?> owner, String name, Class<?> primitiveType)
+            throws NoSuchFieldException {
+        var field = Reflect.field(owner, name);
+        var type = field.getType();
+        if (Modifier.isStatic(field.getModifiers())
+                || (primitiveType == null ? type.isPrimitive() : type != primitiveType)) {
+            throw new NoSuchFieldException(owner.getName() + "." + name + " has an unexpected type");
+        }
+        return field;
+    }
+
+    void observe(XposedInterface xposed, BacklightOverrideService service) {
+        xposed.hook(updatePowerState)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(chain -> {
                     var target = chain.getThisObject();

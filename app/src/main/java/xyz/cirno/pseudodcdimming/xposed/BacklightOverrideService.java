@@ -1,5 +1,6 @@
 package xyz.cirno.pseudodcdimming.xposed;
 
+import android.content.pm.IPackageManager;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -8,11 +9,12 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import android.os.ServiceManager;
+import android.os.SystemClock;
 import android.util.Log;
 
+import java.lang.reflect.InvocationTargetException;
 import java.util.NoSuchElementException;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -24,6 +26,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import xyz.cirno.pseudodcdimming.BacklightOverridePreference;
 import xyz.cirno.pseudodcdimming.BacklightRequest;
+import xyz.cirno.pseudodcdimming.BuildConfig;
 import xyz.cirno.pseudodcdimming.CalibrationReading;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideService;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideStateListener;
@@ -34,12 +37,14 @@ public class BacklightOverrideService {
     private static final float CALIBRATION_MATCH_TOLERANCE = 0.0000004f;
     private static final int MAX_REPAIRS = 2;
     private static final long GAIN_CLEAR_RETRY_DELAY_MS = 16;
+    private static final long GAIN_PROBE_RETRY_DELAY_MS = 1_000;
     private static final CalibrationState NO_CALIBRATION = new CalibrationState(null, null, Float.NaN);
     // Adjacent to Android's invert-colors layer (300), without taking ownership of it.
     private static final int GAIN_LAYER = 299;
 
     private final ClassLoader systemServerClassLoader;
     private final Os4DisplayGate displayGate;
+    private final boolean reuseGainMatrix;
     private final BacklightOverridePreference initialPreference;
     private final ReentrantLock transformLock = new ReentrantLock();
     private final BacklightOrder order = new BacklightOrder();
@@ -50,7 +55,6 @@ public class BacklightOverrideService {
     private final AtomicReference<GainClear> pendingGainClear = new AtomicReference<>();
     private final AtomicInteger repairBudget = new AtomicInteger();
     private final ThreadLocal<ReplayContext> replayContext = new ThreadLocal<>();
-    private final Set<Integer> authorizedClientUids = ConcurrentHashMap.newKeySet();
 
     private volatile Handler replayHandler;
     private volatile long checkedWorkVersion;
@@ -78,16 +82,18 @@ public class BacklightOverrideService {
     private final AtomicBoolean callbackScheduled = new AtomicBoolean();
 
     private volatile DisplayTransformManagerProxy transformManager;
-    private volatile boolean gainLayerOccupied;
+    private volatile boolean gainControlUnavailable;
     private volatile float appliedGain = 1.0f;
     private volatile boolean gainKnown = true;
     private long gainWriteToken;
+    private long gainProbeAfter;
     private float[] reusableGainMatrix;
 
     BacklightOverrideService(ClassLoader classLoader, Os4DisplayGate displayGate,
-                             BacklightOverridePreference initialPreference) {
+                             BacklightOverridePreference initialPreference, boolean reuseGainMatrix) {
         systemServerClassLoader = classLoader;
         this.displayGate = displayGate;
+        this.reuseGainMatrix = reuseGainMatrix;
         this.initialPreference = initialPreference;
         var thread = new HandlerThread("PseudoDcReplay") {
             @Override
@@ -357,7 +363,7 @@ public class BacklightOverrideService {
     }
 
     void reconcile(ReplayContext replay, long power) {
-        if (order.powerEpoch() != power || gainLayerOccupied) return;
+        if (order.powerEpoch() != power || gainControlUnavailable) return;
         int retries = replay == null ? MAX_REPAIRS : replay.repairsLeft();
         if (retries > 0) {
             repairBudget.accumulateAndGet(retries, Math::max);
@@ -381,7 +387,7 @@ public class BacklightOverrideService {
                     && !canDimDisplay(current)) {
                 boolean sent = sendGainLocked(1.0f);
                 recordGainLocked(1.0f, sent && order.powerEpoch() == power);
-                retry = !sent && clear.repairsLeft() > 0 && !gainLayerOccupied;
+                retry = !sent && clear.repairsLeft() > 0 && !gainControlUnavailable;
             }
         } finally {
             unlockTransform();
@@ -479,8 +485,16 @@ public class BacklightOverrideService {
 
     record GainWrite(long token, float previousGain) {}
 
-    void authorizeClient(int uid) {
-        authorizedClientUids.add(uid);
+    boolean isModuleCaller(int uid) {
+        final long identity = Binder.clearCallingIdentity();
+        try {
+            var packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"));
+            return packageManager != null && BuildConfig.APPLICATION_ID.equals(packageManager.getNameForUid(uid));
+        } catch (RemoteException | RuntimeException e) {
+            return false;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
     }
 
     private boolean beginCalibration(IBinder owner, int uid, float targetHal) {
@@ -564,16 +578,15 @@ public class BacklightOverrideService {
         reading.nits = Float.NaN;
         if (applied == null) return reading;
 
-        int driverLevel = PanelBacklight.readLevel();
-        int driverMaximum = PanelBacklight.readMaximum();
+        var driver = current.readPanelBacklight();
         if (applied != acceptedCalibrationRequest(current, session, uid)) return reading;
 
         var request = applied.state().overrideRequest;
         reading.requestSequence = applied.sequence();
         reading.halBrightness = request.sdrBacklightLevel;
         reading.nits = request.sdrBacklightNits;
-        reading.driverLevel = driverLevel;
-        reading.driverMaximum = driverMaximum;
+        reading.driverLevel = driver.level();
+        reading.driverMaximum = driver.maximum();
         reading.available = true;
         return reading;
     }
@@ -667,29 +680,47 @@ public class BacklightOverrideService {
     }
 
     private boolean hasGainControlLocked() {
-        if (gainLayerOccupied) return false;
-        if (transformManager == null) {
-            try {
-                var localServices = Reflect.type(systemServerClassLoader, "com.android.server.LocalServices");
-                var managerType = Reflect.type(systemServerClassLoader,
-                        "com.android.server.display.color.DisplayTransformManager");
-                var manager = Reflect.method(localServices, "getService", Class.class)
-                        .invoke(null, managerType);
-                if (manager == null) return false;
-                var candidate = new DisplayTransformManagerProxy(manager);
-                if (candidate.hasColorMatrix(GAIN_LAYER)) {
-                    gainLayerOccupied = true;
-                    Log.w(TAG, "Color matrix layer " + GAIN_LAYER + " is already in use");
-                    return false;
-                }
-                transformManager = candidate;
-            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-                gainLayerOccupied = true;
-                Log.w(TAG, "Cannot use the display color matrix", e);
+        if (gainControlUnavailable) return false;
+        if (transformManager != null) return true;
+        if (gainProbeAfter != 0 && SystemClock.uptimeMillis() < gainProbeAfter) return false;
+        try {
+            var localServices = Reflect.type(systemServerClassLoader, "com.android.server.LocalServices");
+            var managerType = Reflect.type(systemServerClassLoader,
+                    "com.android.server.display.color.DisplayTransformManager");
+            var manager = Reflect.method(localServices, "getService", Class.class).invoke(null, managerType);
+            if (manager == null) return deferGainProbe();
+            var candidate = new DisplayTransformManagerProxy(manager);
+            if (candidate.hasColorMatrix(GAIN_LAYER)) {
+                gainControlUnavailable = true;
+                Log.w(TAG, "Color matrix layer " + GAIN_LAYER + " is already in use");
                 return false;
             }
+            transformManager = candidate;
+            return true;
+        } catch (InvocationTargetException e) {
+            if (e.getCause() instanceof RuntimeException cause) {
+                Log.w(TAG, "Display color matrix probe failed temporarily", cause);
+                return deferGainProbe();
+            }
+            return disableGainControl(e);
+        } catch (ReflectiveOperationException | SecurityException | LinkageError e) {
+            return disableGainControl(e);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Display color matrix probe failed temporarily", e);
+            return deferGainProbe();
         }
-        return true;
+    }
+
+    private boolean deferGainProbe() {
+        // A later display request can retry. There is no background task for initialization.
+        gainProbeAfter = SystemClock.uptimeMillis() + GAIN_PROBE_RETRY_DELAY_MS;
+        return false;
+    }
+
+    private boolean disableGainControl(Throwable failure) {
+        gainControlUnavailable = true;
+        Log.w(TAG, "Cannot use the display color matrix", failure);
+        return false;
     }
 
     boolean canPrepareBacklight(BacklightAdapterProxy current, long sequence, long power,
@@ -767,13 +798,12 @@ public class BacklightOverrideService {
         try {
             float[] matrix = null;
             if (gain != 1.0f) {
-                // HyperOS 4 copies the input array before returning.
-                if (displayGate != null && reusableGainMatrix != null) {
+                if (reuseGainMatrix && reusableGainMatrix != null) {
                     matrix = reusableGainMatrix;
                 } else {
                     matrix = new float[16];
                     matrix[15] = 1.0f;
-                    if (displayGate != null) reusableGainMatrix = matrix;
+                    if (reuseGainMatrix) reusableGainMatrix = matrix;
                 }
                 matrix[0] = matrix[5] = matrix[10] = gain;
             }
@@ -789,7 +819,7 @@ public class BacklightOverrideService {
         @Override
         public boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             if (code >= IBinder.FIRST_CALL_TRANSACTION && code <= IBinder.LAST_CALL_TRANSACTION
-                    && !authorizedClientUids.contains(Binder.getCallingUid())) {
+                    && !isModuleCaller(Binder.getCallingUid())) {
                 throw new SecurityException("Caller is not the module application");
             }
             return super.onTransact(code, data, reply, flags);
