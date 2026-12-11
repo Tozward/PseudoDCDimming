@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -27,6 +28,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -51,18 +53,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card as MiuixCard
+import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
 import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
@@ -70,6 +77,8 @@ import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.basic.TextButton as MiuixButton
 import top.yukonga.miuix.kmp.basic.TextField as MiuixField
 import top.yukonga.miuix.kmp.basic.TopAppBar as MiuixTopAppBar
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.basic.ArrowRight
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme as miuixDark
 import top.yukonga.miuix.kmp.theme.lightColorScheme as miuixLight
@@ -236,7 +245,7 @@ private fun SettingRow(
 ) {
     val click = if (action == null) Modifier else Modifier.clickable(enabled = enabled, onClick = action)
     val accessory = trailing ?: if (action != null) {
-        @Composable { ThemeText(miuix, "›", small = true) }
+        @Composable { NavigationChevron(miuix, enabled) }
     } else null
     if (miuix) {
         Row(click.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -254,6 +263,29 @@ private fun SettingRow(
             supportingContent = detail?.let { @Composable { Text(it) } },
             trailingContent = accessory,
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+    }
+}
+
+@Composable
+private fun NavigationChevron(miuix: Boolean, enabled: Boolean) {
+    if (miuix) {
+        val direction = LocalLayoutDirection.current
+        val color = MiuixTheme.colorScheme
+        MiuixIcon(
+            imageVector = MiuixIcons.Basic.ArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(width = 10.dp, height = 16.dp)
+                .graphicsLayer { scaleX = if (direction == LayoutDirection.Rtl) -1f else 1f },
+            tint = if (enabled) color.onSurfaceVariantActions else color.disabledOnSecondaryVariant,
+        )
+    } else {
+        val color = MaterialTheme.colorScheme
+        Icon(
+            painter = painterResource(R.drawable.ic_material_chevron_right),
+            contentDescription = null,
+            modifier = Modifier.size(24.dp),
+            tint = if (enabled) color.onSurfaceVariant else color.onSurface.copy(alpha = .38f),
         )
     }
 }

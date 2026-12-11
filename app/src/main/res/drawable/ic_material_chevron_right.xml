@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Google Material Symbols Rounded, chevron_right, 24 px. SPDX-License-Identifier: Apache-2.0 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960"
+    android:autoMirrored="true">
+    <group android:translateY="960">
+        <path
+            android:fillColor="@android:color/black"
+            android:pathData="M504,-480 L348,-636 q-11,-11 -11,-28 t11,-28 q11,-11 28,-11 t28,11 l184,184 q6,6 8.5,13 t2.5,15 q0,8 -2.5,15 t-8.5,13 L404,-268 q-11,11 -28,11 t-28,-11 q-11,-11 -11,-28 t11,-28 l156,-156 Z" />
+    </group>
+</vector>
