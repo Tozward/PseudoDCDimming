@@ -62,7 +62,7 @@ public class XposedInit implements IXposedHookLoadPackage {
             "get",
             "ro.mi.os.version.name"
         );
-        if("OS2.0".equals(miuiVersion)) {
+        if("OS3.0".equals(miuiVersion)) {
             try {
                 final var backlightAdapter_setBacklight_miui = XposedHelpers.findMethodExact(
                     backlightAdapter,
