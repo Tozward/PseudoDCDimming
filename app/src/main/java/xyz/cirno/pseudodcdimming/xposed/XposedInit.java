@@ -29,6 +29,8 @@ public class XposedInit implements IXposedHookLoadPackage {
     private static final String BACKLIGHT_UPDATE = "pseudodcdimming.update";
     private static final String POWER_MODE_CHANGED = "pseudodcdimming.powerMode";
     private static final String GAIN_SET_EARLY = "pseudodcdimming.gainSetEarly";
+    // The framework maps Display.STATE_ON to SurfaceControl's NORMAL power mode.
+    private static final int POWER_MODE_NORMAL = 2;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam param) {
@@ -78,14 +80,17 @@ public class XposedInit implements IXposedHookLoadPackage {
                 new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (service.beginPowerModeChange((IBinder) param.args[0])) {
-                            param.setObjectExtra(POWER_MODE_CHANGED, Boolean.TRUE);
+                        boolean turningOn = (int) param.args[1] == POWER_MODE_NORMAL;
+                        if (service.beginPowerModeChange((IBinder) param.args[0], turningOn)) {
+                            param.setObjectExtra(POWER_MODE_CHANGED, !turningOn);
                         }
                     }
 
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.getObjectExtra(POWER_MODE_CHANGED) != null) service.endPowerModeChange();
+                        if (param.getObjectExtra(POWER_MODE_CHANGED) instanceof Boolean clearAfter) {
+                            service.endPowerModeChange(clearAfter && !param.hasThrowable());
+                        }
                     }
                 });
 
@@ -101,7 +106,6 @@ public class XposedInit implements IXposedHookLoadPackage {
                 var result = service.calculate(request, canDim);
                 if (!canDim) {
                     adapter.forget();
-                    service.setTransformGain(1.0f);
                 } else if (result.gain < 1.0f) {
                     var last = service.lastUpdate().overrideRequest;
                     boolean gainBeforeBacklight = result.overrideRequest.backlightLevel > last.backlightLevel

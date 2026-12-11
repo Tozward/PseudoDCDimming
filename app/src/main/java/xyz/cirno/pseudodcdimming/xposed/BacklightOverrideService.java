@@ -69,17 +69,22 @@ public class BacklightOverrideService {
         return adapter == current && powerModeChanges.get() == 0 && current.isScreenOn();
     }
 
-    boolean beginPowerModeChange(IBinder token) {
+    boolean beginPowerModeChange(IBinder token, boolean turningOn) {
         var current = adapter;
         if (current == null || !current.isDisplay(token)) return false;
         powerModeChanges.incrementAndGet();
         current.forget();
-        setTransformGain(1.0f);
+        // Clear a stale gain before waking; otherwise let the panel dim first.
+        if (turningOn) setTransformGain(1.0f);
         return true;
     }
 
-    void endPowerModeChange() {
-        powerModeChanges.decrementAndGet();
+    void endPowerModeChange(boolean clearAfter) {
+        try {
+            if (clearAfter) setTransformGain(1.0f);
+        } finally {
+            powerModeChanges.decrementAndGet();
+        }
     }
 
     private BacklightOverridePreference readPersistentPreference() {
