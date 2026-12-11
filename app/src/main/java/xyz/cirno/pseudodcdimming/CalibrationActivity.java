@@ -30,7 +30,7 @@ public final class CalibrationActivity extends Activity {
     private static final String TAG = "CalibrationActivity";
     private static final long SETTLE_DELAY_MS = 320;
     private static final long SAMPLE_INTERVAL_MS = 175;
-    private static final long TEST_BUDGET_MS = 9_000;
+    private static final long TEST_BUDGET_MS = 13_000;
 
     private final Binder owner = new Binder();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -102,10 +102,10 @@ public final class CalibrationActivity extends Activity {
 
         var intent = getIntent();
         requestedDbv = intent.getIntExtra(EXTRA_TARGET_DBV, -1);
-        float target = intent.getFloatExtra(EXTRA_TARGET_HAL, Float.NaN);
+        float requestedHal = intent.getFloatExtra(EXTRA_TARGET_HAL, Float.NaN);
         if ((intent.hasExtra(EXTRA_TARGET_DBV) && requestedDbv <= 0)
-                || (intent.hasExtra(EXTRA_TARGET_HAL) && !CalibrationController.validTarget(target))
-                || (requestedDbv <= 0 && !CalibrationController.validTarget(target))) {
+                || (intent.hasExtra(EXTRA_TARGET_HAL) && !CalibrationController.validTarget(requestedHal))
+                || (requestedDbv <= 0 && !CalibrationController.validTarget(requestedHal))) {
             fail(R.string.calibration_test_invalid_target);
             return;
         }
@@ -118,10 +118,11 @@ public final class CalibrationActivity extends Activity {
 
         var candidate = discovery.service();
         try {
-            if (!CalibrationController.validTarget(target)) {
+            float initialWindow = requestedHal;
+            if (!CalibrationController.validTarget(initialWindow)) {
                 var stored = CalibrationProfile.findHalBrightness(this, requestedDbv);
-                target = stored == null ? initialSearchTarget(candidate) : stored;
-                if (!CalibrationController.validTarget(target)) {
+                initialWindow = stored == null ? initialSearchTarget(candidate) : stored;
+                if (!CalibrationController.validTarget(initialWindow)) {
                     fail(R.string.calibration_test_dbv_range);
                     return;
                 }
@@ -139,7 +140,8 @@ public final class CalibrationActivity extends Activity {
             attributes.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             window.setAttributes(attributes);
-            applyBrightness(target);
+            controller = new CalibrationController(initialWindow, requestedHal, requestedDbv);
+            applyBrightness(controller.windowCandidate());
 
             var white = new View(this);
             white.setBackgroundColor(Color.WHITE);
@@ -147,7 +149,6 @@ public final class CalibrationActivity extends Activity {
             hideSystemBars();
 
             exitNotice = 0;
-            controller = new CalibrationController(target, requestedDbv);
             deadline = SystemClock.uptimeMillis() + TEST_BUDGET_MS;
             handler.postDelayed(sample, SETTLE_DELAY_MS);
         } catch (RemoteException | RuntimeException e) {
@@ -206,14 +207,15 @@ public final class CalibrationActivity extends Activity {
                     reading.driverLevel, reading.driverMaximum)) {
                 case WAIT -> handler.postDelayed(sample, SAMPLE_INTERVAL_MS);
                 case CHANGE_TARGET -> {
-                    applyBrightness(controller.targetHal());
+                    applyBrightness(controller.windowCandidate());
                     handler.postDelayed(sample, SETTLE_DELAY_MS);
                 }
                 case MATCH -> complete(reading, true);
                 case MATCH_WITHOUT_DBV -> complete(reading, false);
                 case DRIVER_UNAVAILABLE -> fail(R.string.calibration_test_driver_unavailable);
                 case OUT_OF_RANGE -> fail(R.string.calibration_test_dbv_range);
-                case UNREACHABLE -> fail(R.string.calibration_test_dbv_unreachable);
+                case UNREACHABLE -> fail(requestedDbv > 0 ? R.string.calibration_test_dbv_unreachable
+                        : R.string.calibration_test_hal_unstable);
             }
         } catch (RemoteException | RuntimeException e) {
             Log.w(TAG, "Could not read the display during the brightness test", e);
