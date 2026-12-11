@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# LSPosed instantiates this class by name from META-INF/xposed/java_init.list.
+-keep class xyz.cirno.pseudodcdimming.xposed.XposedInit { *; }

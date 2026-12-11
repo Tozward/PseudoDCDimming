@@ -157,7 +157,6 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
                         SettingRow(miuix, stringResource(R.string.gain_title), decimal(status.gain(), 5))
                     }
                 }
-                SectionLabel(miuix, stringResource(R.string.appearance_title))
                 Group(miuix) {
                     SettingRow(miuix, stringResource(R.string.appearance_title)) {
                         SkinSelector(miuix, activity::useMiuix)
