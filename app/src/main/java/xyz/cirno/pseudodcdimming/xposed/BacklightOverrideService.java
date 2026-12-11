@@ -61,10 +61,12 @@ public class BacklightOverrideService {
         displayConfig = config;
         last = BacklightOverrideState.INVALID;
         this.adapter = adapter;
-        if (!DimmingPolicy.isValidLevel(persisted.minimumOverrideBacklightLevel)) {
-            persisted.minimumOverrideBacklightLevel = 0.0f;
+        if (persisted != null) {
+            if (!DimmingPolicy.isValidLevel(persisted.minimumOverrideBacklightLevel)) {
+                persisted.minimumOverrideBacklightLevel = 0.0f;
+            }
+            setPreference(persisted, false);
         }
-        setPreference(persisted, false);
         Log.i(TAG, "Connected to the primary internal display");
     }
 
