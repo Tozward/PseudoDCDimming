@@ -1,5 +1,6 @@
 package xyz.cirno.pseudodcdimming;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -33,6 +34,7 @@ public final class CalibrationActivity extends Activity {
     private static final long SETTLE_DELAY_MS = 100;
     private static final long SAMPLE_INTERVAL_MS = 100;
     private static final long TEST_BUDGET_MS = 18_000;
+    private static final long WHITE_REVEAL_MS = 180;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable sample = this::sampleReading;
     private final Runnable sampleTimeout = this::failTimedOut;
@@ -227,7 +229,10 @@ public final class CalibrationActivity extends Activity {
         stopSampling();
         var white = new View(this);
         white.setBackgroundColor(Color.WHITE);
+        boolean animate = ValueAnimator.areAnimatorsEnabled();
+        if (animate) white.setAlpha(0.0f);
         setContentView(white);
+        if (animate) white.animate().alpha(1.0f).setDuration(WHITE_REVEAL_MS).start();
         hideSystemBars();
         setResult(RESULT_OK, new Intent()
                 .putExtra(EXTRA_REQUESTED_HAL, test.requestedHal)
