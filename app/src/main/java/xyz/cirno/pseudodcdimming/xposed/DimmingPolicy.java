@@ -10,6 +10,11 @@ final class DimmingPolicy {
         return requestedState == onState && committedState == onState;
     }
 
+    static boolean isWakeDisplayReady(boolean policyReportsOn, boolean screenOnBlocked,
+                                      float colorFadeLevel) {
+        return policyReportsOn && !screenOnBlocked && colorFadeLevel == 1.0f;
+    }
+
     static boolean isValidLevel(float level) {
         return Float.isFinite(level) && level >= 0.0f && level <= 1.0f;
     }

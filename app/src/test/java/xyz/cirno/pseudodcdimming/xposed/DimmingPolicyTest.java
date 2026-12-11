@@ -40,6 +40,15 @@ public class DimmingPolicyTest {
     }
 
     @Test
+    public void prelitPanelDoesNotPermitDimmingUntilWakeHasFinished() {
+        assertFalse(DimmingPolicy.isWakeDisplayReady(false, false, 1.0f));
+        assertFalse(DimmingPolicy.isWakeDisplayReady(true, true, 1.0f));
+        assertFalse(DimmingPolicy.isWakeDisplayReady(true, false, 0.99f));
+        assertFalse(DimmingPolicy.isWakeDisplayReady(true, false, Float.NaN));
+        assertTrue(DimmingPolicy.isWakeDisplayReady(true, false, 1.0f));
+    }
+
+    @Test
     public void screenOnAppliesFloorAndGainAtValidZeroBrightness() {
         var result = DimmingPolicy.adjust(new BacklightRequest(0.0f, 2.0f, 0.0f, 2.0f),
                 PREF, 2.0f, true);

@@ -50,9 +50,17 @@ public class XposedInit implements IXposedHookLoadPackage {
         var deviceAdapter = XposedHelpers.findField(localDisplayDevice, "mBacklightAdapter");
         var requestedState = XposedHelpers.findField(localDisplayDevice, "mState");
         var committedState = XposedHelpers.findField(localDisplayDevice, "mCommittedState");
-        var hookTarget = findBacklightMethod(backlightAdapter, classLoader);
+        var version = XposedHelpers.callStaticMethod(XposedHelpers.findClass("android.os.SystemProperties", classLoader),
+                "get", "ro.mi.os.version.name");
+        boolean hyperOs4 = "OS4.0".equals(version);
+        var hookTarget = findBacklightMethod(backlightAdapter, hyperOs4);
 
-        var service = new BacklightOverrideService(classLoader, findDisplayHandler(classLoader));
+        var controllerClass = hyperOs4
+                ? XposedHelpers.findClass("com.android.server.display.DisplayPowerController", classLoader)
+                : null;
+        var displayGate = hyperOs4 ? new Os4DisplayGate(controllerClass) : null;
+        var service = new BacklightOverrideService(classLoader, findDisplayHandler(classLoader), displayGate);
+        if (displayGate != null) displayGate.observe(controllerClass, service);
         XposedHelpers.findAndHookConstructor(localDisplayDevice,
                 localDisplayAdapter,
                 IBinder.class,
@@ -104,9 +112,7 @@ public class XposedInit implements IXposedHookLoadPackage {
 
                 boolean canDim = service.canDimDisplay(adapter) && DimmingPolicy.isValidLevel(request.backlightLevel);
                 var result = service.calculate(request, canDim);
-                if (!canDim) {
-                    adapter.forget();
-                } else if (result.gain < 1.0f) {
+                if (result.gain < 1.0f) {
                     var last = service.lastUpdate().overrideRequest;
                     boolean gainBeforeBacklight = result.overrideRequest.backlightLevel > last.backlightLevel
                             || !DimmingPolicy.isValidLevel(last.backlightLevel);
@@ -144,9 +150,14 @@ public class XposedInit implements IXposedHookLoadPackage {
                 }
                 if (canDim) {
                     service.setDimmingGain(adapter, result.transformGain());
-                    adapter.remember(result.request, param.args.length == 5 && (boolean) param.args[4]);
                 } else {
                     service.setTransformGain(1.0f);
+                }
+                if (DimmingPolicy.isValidLevel(result.request.backlightLevel)
+                        && service.canRememberBacklight(adapter)) {
+                    adapter.remember(result.request, param.args.length == 5 && (boolean) param.args[4]);
+                } else {
+                    adapter.forget();
                 }
                 service.publish(result);
             }
@@ -155,10 +166,8 @@ public class XposedInit implements IXposedHookLoadPackage {
         hookServiceDiscovery(classLoader, service);
     }
 
-    private static Method findBacklightMethod(Class<?> adapter, ClassLoader classLoader) {
-        var version = XposedHelpers.callStaticMethod(XposedHelpers.findClass("android.os.SystemProperties", classLoader),
-                "get", "ro.mi.os.version.name");
-        if ("OS4.0".equals(version)) {
+    private static Method findBacklightMethod(Class<?> adapter, boolean hyperOs4) {
+        if (hyperOs4) {
             try {
                 var method = XposedHelpers.findMethodExact(adapter, "setBacklight",
                         float.class, float.class, float.class, float.class, boolean.class);

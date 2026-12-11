@@ -26,6 +26,8 @@ public class BacklightOverrideService {
 
     private final ClassLoader systemServerClassLoader;
     private final Handler displayHandler;
+    private final Os4DisplayGate displayGate;
+    private boolean wasDisplayReady;
     public final IBacklightOverrideService binderService = new BinderService();
     private final Runnable replayPreference = this::reapplyPreference;
 
@@ -44,9 +46,11 @@ public class BacklightOverrideService {
     private boolean gainLayerOccupied;
     private float appliedGain = 1.0f;
 
-    BacklightOverrideService(ClassLoader classLoader, Handler displayHandler) {
+    BacklightOverrideService(ClassLoader classLoader, Handler displayHandler,
+                             Os4DisplayGate displayGate) {
         systemServerClassLoader = classLoader;
         this.displayHandler = displayHandler;
+        this.displayGate = displayGate;
     }
 
     void attachDisplay(BacklightAdapterProxy adapter, DisplayDeviceConfigProxy config) {
@@ -65,8 +69,26 @@ public class BacklightOverrideService {
         return current != null && current.isAdapter(backlightAdapter) ? current : null;
     }
 
-    boolean canDimDisplay(BacklightAdapterProxy current) {
+    private boolean isStableOn(BacklightAdapterProxy current) {
         return adapter == current && powerModeChanges.get() == 0 && current.isScreenOn();
+    }
+
+    boolean canRememberBacklight(BacklightAdapterProxy current) {
+        return isStableOn(current) && (displayGate == null || displayGate.hasNormalBrightnessRequest());
+    }
+
+    boolean canDimDisplay(BacklightAdapterProxy current) {
+        return isStableOn(current) && (displayGate == null || displayGate.isReady());
+    }
+
+    void onPowerStateUpdated() {
+        boolean ready = displayGate.isReady();
+        if (!ready) {
+            if (wasDisplayReady) setTransformGain(1.0f);
+        } else if (!wasDisplayReady && preference.enabled && displayHandler != null) {
+            displayHandler.post(replayPreference);
+        }
+        wasDisplayReady = ready;
     }
 
     boolean beginPowerModeChange(IBinder token, boolean turningOn) {
