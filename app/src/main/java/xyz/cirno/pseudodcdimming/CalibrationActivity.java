@@ -118,16 +118,19 @@ public final class CalibrationActivity extends Activity {
 
         var candidate = discovery.service();
         try {
+            if (!CalibrationController.validTarget(target)) {
+                var stored = CalibrationProfile.findHalBrightness(this, requestedDbv);
+                target = stored == null ? initialSearchTarget(candidate) : stored;
+                if (!CalibrationController.validTarget(target)) {
+                    fail(R.string.calibration_test_dbv_range);
+                    return;
+                }
+            }
             if (!candidate.startCalibration(owner)) {
                 fail(R.string.calibration_test_service_unavailable);
                 return;
             }
             service = candidate;
-            if (!CalibrationController.validTarget(target)) {
-                var stored = CalibrationProfile.findHalBrightness(this, requestedDbv);
-                target = stored == null ? initialSearchTarget() : stored;
-                if (isFinishing()) return;
-            }
 
             var window = getWindow();
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -153,13 +156,10 @@ public final class CalibrationActivity extends Activity {
         }
     }
 
-    private float initialSearchTarget() throws RemoteException {
-        var reading = service.getCalibrationReading();
+    private float initialSearchTarget(IBacklightOverrideService candidate) throws RemoteException {
+        var reading = candidate.getCalibrationReading();
         if (reading != null && reading.driverMaximum > 0) {
-            if (requestedDbv > reading.driverMaximum) {
-                fail(R.string.calibration_test_dbv_range);
-                return Float.NaN;
-            }
+            if (requestedDbv > reading.driverMaximum) return Float.NaN;
             // Seed the search only. A result is saved only after the driver returns the exact level.
             return (float) requestedDbv / reading.driverMaximum;
         }
@@ -223,7 +223,7 @@ public final class CalibrationActivity extends Activity {
 
     private void complete(CalibrationReading reading, boolean driverAvailable) {
         if (driverAvailable) {
-            CalibrationProfile.remember(this, reading.driverLevel, controller.targetHal());
+            CalibrationProfile.remember(this, reading.driverLevel, reading.halBrightness);
         } else {
             exitNotice = R.string.calibration_test_driver_unavailable;
         }

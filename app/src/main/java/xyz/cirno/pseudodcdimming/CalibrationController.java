@@ -1,7 +1,7 @@
 package xyz.cirno.pseudodcdimming;
 
 final class CalibrationController {
-    private static final float HAL_TOLERANCE = 0.0001f;
+    private static final float HAL_TOLERANCE = 0.00001f;
     private static final int STABLE_SAMPLES = 2;
     private static final int MISSING_DRIVER_SAMPLES = 3;
     private static final int MAX_SEARCH_STEPS = 16;

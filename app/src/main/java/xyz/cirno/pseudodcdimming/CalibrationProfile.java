@@ -1,6 +1,7 @@
 package xyz.cirno.pseudodcdimming;
 
 import android.content.Context;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.view.Display;
 
@@ -12,10 +13,10 @@ public final class CalibrationProfile {
 
     private CalibrationProfile() {}
 
-    /** Returns the verified window setting for an exact physical level on this display, if known. */
+    /** Returns the verified HAL value for an exact physical level on this display, if known. */
     public static Float findHalBrightness(Context context, int driverLevel) {
         if (driverLevel <= 0) return null;
-        String key = sampleKey(context.getDisplay(), driverLevel);
+        String key = sampleKey(context, driverLevel);
         if (key == null) return null;
         float saved = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .getFloat(key, Float.NaN);
@@ -27,14 +28,16 @@ public final class CalibrationProfile {
 
     static void remember(Context context, int driverLevel, float targetHal) {
         if (driverLevel <= 0 || !CalibrationController.validTarget(targetHal)) return;
-        String key = sampleKey(context.getDisplay(), driverLevel);
+        String key = sampleKey(context, driverLevel);
         if (key == null) return;
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .edit().putFloat(key, targetHal).apply();
     }
 
-    private static String sampleKey(Display display, int driverLevel) {
-        if (display == null || display.getDisplayId() != Display.DEFAULT_DISPLAY) return null;
+    private static String sampleKey(Context context, int driverLevel) {
+        var manager = context.getSystemService(DisplayManager.class);
+        var display = manager == null ? null : manager.getDisplay(Display.DEFAULT_DISPLAY);
+        if (display == null) return null;
         var product = display.getDeviceProductInfo();
         String panelId = product == null ? "" : product.getManufacturerPnpId() + "/" + product.getProductId();
         return Build.FINGERPRINT + "|" + display.getDisplayId() + "|" + panelId + "|" + driverLevel;
