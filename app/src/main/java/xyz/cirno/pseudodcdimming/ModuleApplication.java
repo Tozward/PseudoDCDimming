@@ -19,9 +19,9 @@ public final class ModuleApplication extends Application {
     private static final String CONFIG_GROUP = "config";
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<Runnable> serviceListeners = new ArrayList<>();
-    private final ExecutorService settingsWorker = new ThreadPoolExecutor(
+    private final ExecutorService displayWorker = new ThreadPoolExecutor(
             0, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
-            task -> new Thread(task, "ModuleSettings"));
+            task -> new Thread(task, "PseudoDcClient"));
     private volatile XposedService xposedService;
 
     @Override
@@ -42,8 +42,8 @@ public final class ModuleApplication extends Application {
         });
     }
 
-    void runSettingsTask(Runnable task) {
-        settingsWorker.execute(task);
+    void runDisplayTask(Runnable task) {
+        displayWorker.execute(task);
     }
 
     SharedPreferences getRemoteConfig() {

@@ -19,10 +19,6 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Toast;
 
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-
 public final class CalibrationActivity extends Activity {
     public static final String EXTRA_TARGET_HAL = "xyz.cirno.pseudodcdimming.calibration.target_hal";
     public static final String EXTRA_MEASURED_HAL = "xyz.cirno.pseudodcdimming.calibration.measured_hal";
@@ -37,11 +33,6 @@ public final class CalibrationActivity extends Activity {
     private static final long SETTLE_DELAY_MS = 320;
     private static final long SAMPLE_INTERVAL_MS = 175;
     private static final long TEST_BUDGET_MS = 18_000;
-    // Keep stop ahead of the next start even across Activity instances.
-    private static final ThreadPoolExecutor DISPLAY_IO = new ThreadPoolExecutor(
-            0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
-            task -> new Thread(task, "DisplayCalibration"));
-
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable sample = this::sampleReading;
     private final Runnable sampleTimeout = this::failTimedOut;
@@ -58,9 +49,6 @@ public final class CalibrationActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        var white = new View(this);
-        white.setBackgroundColor(Color.WHITE);
-        setContentView(white);
     }
 
     @Override
@@ -124,7 +112,11 @@ public final class CalibrationActivity extends Activity {
         var test = new TestSession(requestedHal);
         session = test;
         handler.postDelayed(sampleTimeout, TEST_BUDGET_MS);
-        DISPLAY_IO.execute(() -> startCalibration(test));
+        application().runDisplayTask(() -> startCalibration(test));
+    }
+
+    private ModuleApplication application() {
+        return (ModuleApplication) getApplication();
     }
 
     private boolean canTestOnDisplay() {
@@ -166,6 +158,9 @@ public final class CalibrationActivity extends Activity {
             attributes.screenBrightness = test.controller.windowCandidate();
             brightnessApplied = true;
             window.setAttributes(attributes);
+            var white = new View(this);
+            white.setBackgroundColor(Color.WHITE);
+            setContentView(white);
             hideSystemBars();
             handler.postDelayed(sample, SETTLE_DELAY_MS);
         } catch (RuntimeException e) {
@@ -192,7 +187,7 @@ public final class CalibrationActivity extends Activity {
     private void sampleReading() {
         var test = session;
         if (test == null) return;
-        DISPLAY_IO.execute(() -> {
+        application().runDisplayTask(() -> {
             if (test.released) return;
             try {
                 var reading = test.service.getCalibrationReading();
@@ -278,7 +273,7 @@ public final class CalibrationActivity extends Activity {
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not restore the calibration window", e);
         } finally {
-            DISPLAY_IO.execute(test::stopCalibration);
+            application().runDisplayTask(test::stopCalibration);
         }
     }
 

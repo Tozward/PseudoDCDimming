@@ -121,7 +121,7 @@ public final class SettingsActivity extends ComponentActivity {
         var session = activeSession;
         activeSession = null;
         updateTimer.stop();
-        if (session != null) application().runSettingsTask(() -> stopStatusUpdates(session));
+        if (session != null) application().runDisplayTask(() -> stopStatusUpdates(session));
         renderStatus();
         super.onPause();
     }
@@ -136,7 +136,7 @@ public final class SettingsActivity extends ComponentActivity {
         long refreshVersion = ++session.refreshVersion;
         refreshing = true;
         render();
-        application().runSettingsTask(() -> {
+        application().runDisplayTask(() -> {
             if (!isCurrentRefresh(session, refreshVersion)) return;
             var connection = loadSettings();
             if (!isCurrentRefresh(session, refreshVersion)) return;
@@ -261,7 +261,7 @@ public final class SettingsActivity extends ComponentActivity {
         }
         saving = true;
         render();
-        application().runSettingsTask(() -> {
+        application().runDisplayTask(() -> {
             // Finish accepted writes before the queued pause cleanup or next session's read.
             var next = savePreference(session.connection, edit);
             session.connection = next;
@@ -342,7 +342,7 @@ public final class SettingsActivity extends ComponentActivity {
             return;
         }
         long refreshVersion = session.refreshVersion;
-        application().runSettingsTask(() -> {
+        application().runDisplayTask(() -> {
             CalibrationReading reading = null;
             if (isCurrentRefresh(session, refreshVersion) && session.connection.supportsCalibration()) {
                 try {
