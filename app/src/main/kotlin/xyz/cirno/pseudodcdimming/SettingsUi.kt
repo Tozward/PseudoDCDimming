@@ -111,7 +111,7 @@ class SettingsUi(private val activity: SettingsActivity) {
     }
 }
 
-private enum class Editor { Percentage, Driver, Test }
+private enum class Editor { Percentage, Test }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -139,9 +139,6 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
                     SettingRow(miuix, stringResource(R.string.minimum_brightness_title),
                         pref?.let { percentage(it.minimumOverrideBacklightLevel) + "%" },
                         enabled = state.editable(), action = { editor = Editor.Percentage })
-                    SettingRow(miuix, stringResource(R.string.set_by_driver_level),
-                        stringResource(R.string.driver_level_profile_summary),
-                        enabled = state.editable() && state.supportsCalibration(), action = { editor = Editor.Driver })
                     ToggleRow(miuix, stringResource(R.string.gain_applied_twice_title),
                         stringResource(R.string.gain_applied_twice_summary), pref?.duplicateApplicationWorkaround == true,
                         state.editable(), activity::setDuplicateGain)
@@ -297,82 +294,45 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
                              miuix: Boolean, editor: Editor, close: () -> Unit) {
     val defaultLevel = state.preference()?.minimumOverrideBacklightLevel ?: .07f
     var percentInput by rememberSaveable { mutableStateOf(percentage(defaultLevel)) }
-    var driverInput by rememberSaveable { mutableStateOf("") }
-    var useDriver by rememberSaveable { mutableStateOf(editor == Editor.Driver) }
     var currentReading by remember { mutableStateOf<CalibrationReading?>(null) }
     var checkedReading by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    val title = stringResource(when (editor) {
-        Editor.Percentage -> R.string.minimum_brightness_title
-        Editor.Driver -> R.string.set_by_driver_level
-        Editor.Test -> R.string.white_screen_test
-    })
+    val saving = editor == Editor.Percentage
+    val title = stringResource(if (saving) R.string.minimum_brightness_title else R.string.white_screen_test)
     val target = percentInput.replace(',', '.').toFloatOrNull()?.takeIf { it in 0f..100f }?.div(100f)
-    val driver = driverInput.toIntOrNull()?.takeIf { it in 1..(currentReading?.driverMaximum
-        ?.takeIf { max -> max > 0 } ?: 65535) }
-    val mapped = remember(driver, state.resumeCount(), state.lastTest()) {
-        driver?.let { CalibrationProfile.findHalBrightness(activity, it) }
-    }
-    val saving = editor == Editor.Percentage || (editor == Editor.Driver && mapped != null)
-    val canConfirm = when {
-        editor == Editor.Percentage -> state.editable() && target != null
-        saving -> state.editable() && mapped != null
-        useDriver -> state.supportsCalibration() && driver != null
-        else -> state.supportsCalibration() && target != null && target > 0f
-    }
+    val canConfirm = target != null && if (saving) state.editable() else state.supportsCalibration() && target > 0f
 
-    if (editor != Editor.Percentage) {
+    if (!saving) {
         LaunchedEffect(state.resumeCount(), state.supportsCalibration()) {
             currentReading = withContext(Dispatchers.IO) { activity.readCalibration() }
             checkedReading = true
         }
     }
-
     val confirm: () -> Unit = {
         focus.clearFocus()
-        if (saving) {
-            val threshold = if (useDriver) mapped else target
-            if (threshold != null && activity.setMinimum(threshold)) close()
-        } else if (useDriver) {
-            driver?.let(activity::testDriverLevel)
-        } else {
-            target?.let(activity::testPercentage)
+        if (target != null) {
+            if (saving) {
+                if (activity.setMinimum(target)) close()
+            } else {
+                activity.testPercentage(target)
+            }
         }
     }
     val form: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (editor == Editor.Test) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Choice(miuix, stringResource(R.string.brightness_percentage), !useDriver) { useDriver = false }
-                    Choice(miuix, stringResource(R.string.driver_level), useDriver) { useDriver = true }
-                }
-            }
-            val inputLabel = stringResource(if (useDriver) R.string.driver_level else R.string.brightness_percent_label)
-            val input = if (useDriver) driverInput else percentInput
+            val inputLabel = stringResource(R.string.brightness_percent_label)
             val onInput: (String) -> Unit = { value ->
-                if (useDriver && driverPattern.matches(value)) driverInput = value
-                if (!useDriver && percentagePattern.matches(value)) percentInput = value
+                if (percentagePattern.matches(value)) percentInput = value
             }
-            val keyboard = KeyboardOptions(keyboardType = if (useDriver) KeyboardType.Number else KeyboardType.Decimal)
+            val keyboard = KeyboardOptions(keyboardType = KeyboardType.Decimal)
             if (miuix) {
-                MiuixField(input, onInput, modifier = Modifier.fillMaxWidth(), label = inputLabel,
+                MiuixField(percentInput, onInput, modifier = Modifier.fillMaxWidth(), label = inputLabel,
                     keyboardOptions = keyboard, singleLine = true)
             } else {
-                OutlinedTextField(input, onInput, modifier = Modifier.fillMaxWidth(),
+                OutlinedTextField(percentInput, onInput, modifier = Modifier.fillMaxWidth(),
                     label = { Text(inputLabel) }, keyboardOptions = keyboard, singleLine = true)
             }
-            if (useDriver && driver != null) {
-                ThemeText(miuix, if (mapped != null)
-                    stringResource(R.string.saved_mapping, driver, percentage(mapped))
-                    else stringResource(R.string.mapping_missing), small = true)
-            }
-            if (editor == Editor.Driver) {
-                state.preference()?.let {
-                    ThemeText(miuix, stringResource(R.string.current_threshold, percentage(it.minimumOverrideBacklightLevel)),
-                        small = true)
-                }
-            }
-            if (editor != Editor.Percentage) {
+            if (!saving) {
                 val reading = currentReading
                 val live = if (reading?.available == true) describeReading(reading)
                     else stringResource(if (checkedReading) R.string.reading_unavailable else R.string.loading_summary)
@@ -380,9 +340,7 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
                 state.lastTest()?.takeIf { it.available }?.let {
                     ThemeText(miuix, stringResource(R.string.previous_measurement, describeReading(it)), small = true)
                 }
-                if (editor == Editor.Test) {
-                    ThemeText(miuix, stringResource(R.string.white_screen_exit_summary), small = true)
-                }
+                ThemeText(miuix, stringResource(R.string.white_screen_exit_summary), small = true)
             }
         }
     }
@@ -415,7 +373,6 @@ private fun ThemeText(miuix: Boolean, text: String, small: Boolean) {
 }
 
 private val percentagePattern = Regex("""\d{0,3}([.,]\d{0,4})?""")
-private val driverPattern = Regex("""\d{0,5}""")
 
 private fun percentage(value: Float): String =
     if (value.isFinite()) BigDecimal.valueOf(value.toDouble() * 100).setScale(4, RoundingMode.HALF_UP)

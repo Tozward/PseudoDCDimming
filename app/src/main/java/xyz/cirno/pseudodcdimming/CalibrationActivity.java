@@ -23,7 +23,6 @@ import java.util.concurrent.Executors;
 
 public final class CalibrationActivity extends Activity {
     public static final String EXTRA_TARGET_HAL = "xyz.cirno.pseudodcdimming.calibration.target_hal";
-    public static final String EXTRA_TARGET_DBV = "xyz.cirno.pseudodcdimming.calibration.target_dbv";
     public static final String EXTRA_MEASURED_HAL = "xyz.cirno.pseudodcdimming.calibration.measured_hal";
     public static final String EXTRA_MEASURED_NITS = "xyz.cirno.pseudodcdimming.calibration.measured_nits";
     public static final String EXTRA_MEASURED_DBV = "xyz.cirno.pseudodcdimming.calibration.measured_dbv";
@@ -42,16 +41,11 @@ public final class CalibrationActivity extends Activity {
     private CalibrationController controller;
     private ExecutorService sampleWorker;
     private boolean brightnessApplied;
-    private int requestedDbv;
     private int exitNotice;
 
     public static Intent createIntent(Context context, float targetHalBrightness) {
         return new Intent(context, CalibrationActivity.class)
                 .putExtra(EXTRA_TARGET_HAL, targetHalBrightness);
-    }
-
-    public static Intent createIntentForDriverLevel(Context context, int requestedDbv) {
-        return new Intent(context, CalibrationActivity.class).putExtra(EXTRA_TARGET_DBV, requestedDbv);
     }
 
     @Override
@@ -103,12 +97,8 @@ public final class CalibrationActivity extends Activity {
             return;
         }
 
-        var intent = getIntent();
-        requestedDbv = intent.getIntExtra(EXTRA_TARGET_DBV, -1);
-        float requestedHal = intent.getFloatExtra(EXTRA_TARGET_HAL, Float.NaN);
-        if ((intent.hasExtra(EXTRA_TARGET_DBV) && requestedDbv <= 0)
-                || (intent.hasExtra(EXTRA_TARGET_HAL) && !CalibrationController.validTarget(requestedHal))
-                || (requestedDbv <= 0 && !CalibrationController.validTarget(requestedHal))) {
+        float requestedHal = getIntent().getFloatExtra(EXTRA_TARGET_HAL, Float.NaN);
+        if (!CalibrationController.validTarget(requestedHal)) {
             fail(R.string.calibration_test_invalid_target);
             return;
         }
@@ -121,15 +111,6 @@ public final class CalibrationActivity extends Activity {
 
         var candidate = discovery.service();
         try {
-            float initialWindow = requestedHal;
-            if (!CalibrationController.validTarget(initialWindow)) {
-                var stored = CalibrationProfile.findHalBrightness(this, requestedDbv);
-                initialWindow = stored == null ? initialSearchTarget(candidate) : stored;
-                if (!CalibrationController.validTarget(initialWindow)) {
-                    fail(R.string.calibration_test_dbv_range);
-                    return;
-                }
-            }
             if (!candidate.startCalibration(owner)) {
                 fail(R.string.calibration_test_service_unavailable);
                 return;
@@ -143,7 +124,7 @@ public final class CalibrationActivity extends Activity {
             attributes.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             window.setAttributes(attributes);
-            controller = new CalibrationController(initialWindow, requestedHal, requestedDbv);
+            controller = new CalibrationController(requestedHal);
             applyBrightness(controller.windowCandidate());
 
             var white = new View(this);
@@ -159,19 +140,6 @@ public final class CalibrationActivity extends Activity {
             Log.w(TAG, "Could not begin the brightness test", e);
             fail(R.string.calibration_test_service_unavailable);
         }
-    }
-
-    private float initialSearchTarget(IBacklightOverrideService candidate) throws RemoteException {
-        var reading = candidate.getCalibrationReading();
-        if (reading != null && reading.driverMaximum > 0) {
-            if (requestedDbv > reading.driverMaximum) return Float.NaN;
-            // Seed the search only. A result is saved only after the driver returns the exact level.
-            return (float) requestedDbv / reading.driverMaximum;
-        }
-        if (reading != null && CalibrationController.validTarget(reading.halBrightness)) {
-            return reading.halBrightness;
-        }
-        return 0.1f;
     }
 
     private void applyBrightness(float brightness) {
@@ -215,19 +183,14 @@ public final class CalibrationActivity extends Activity {
             return;
         }
         try {
-            switch (controller.observe(reading.available, reading.halBrightness,
-                    reading.driverLevel, reading.driverMaximum)) {
+            switch (controller.observe(reading.available, reading.halBrightness, reading.driverLevel)) {
                 case WAIT -> handler.postDelayed(sample, SAMPLE_INTERVAL_MS);
                 case CHANGE_TARGET -> {
                     applyBrightness(controller.windowCandidate());
                     handler.postDelayed(sample, SETTLE_DELAY_MS);
                 }
-                case MATCH -> complete(reading, true);
-                case MATCH_WITHOUT_DBV -> complete(reading, false);
-                case DRIVER_UNAVAILABLE -> fail(R.string.calibration_test_driver_unavailable);
-                case OUT_OF_RANGE -> fail(R.string.calibration_test_dbv_range);
-                case UNREACHABLE -> fail(requestedDbv > 0 ? R.string.calibration_test_dbv_unreachable
-                        : R.string.calibration_test_hal_unstable);
+                case MATCH -> complete(reading);
+                case UNREACHABLE -> fail(R.string.calibration_test_hal_unstable);
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not apply the display reading during the brightness test", e);
@@ -235,26 +198,16 @@ public final class CalibrationActivity extends Activity {
         }
     }
 
-    private void complete(CalibrationReading reading, boolean driverAvailable) {
+    private void complete(CalibrationReading reading) {
         stopSampling();
-        if (driverAvailable) {
-            CalibrationProfile.remember(this, reading.driverLevel, reading.halBrightness);
-        } else {
-            exitNotice = R.string.calibration_test_driver_unavailable;
-        }
         setResult(RESULT_OK, new Intent()
                 .putExtra(EXTRA_MEASURED_HAL, reading.halBrightness)
                 .putExtra(EXTRA_MEASURED_NITS, reading.nits)
-                .putExtra(EXTRA_MEASURED_DBV, driverAvailable ? reading.driverLevel : -1));
+                .putExtra(EXTRA_MEASURED_DBV, reading.driverLevel));
     }
 
     private void failTimedOut() {
-        if (requestedDbv > 0) {
-            fail(controller.sawDriverLevel() ? R.string.calibration_test_dbv_unreachable
-                    : R.string.calibration_test_driver_unavailable);
-        } else {
-            fail(R.string.calibration_test_hal_unstable);
-        }
+        fail(R.string.calibration_test_hal_unstable);
     }
 
     private void fail(int message) {

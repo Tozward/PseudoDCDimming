@@ -9,11 +9,10 @@ final class CalibrationController {
     private static final int MAX_SEARCH_STEPS = 22;
 
     enum Decision {
-        WAIT, CHANGE_TARGET, MATCH, MATCH_WITHOUT_DBV, DRIVER_UNAVAILABLE, OUT_OF_RANGE, UNREACHABLE
+        WAIT, CHANGE_TARGET, MATCH, UNREACHABLE
     }
 
     private final float requestedHal;
-    private final int requestedDbv;
     private float windowCandidate;
     private float lowerWindow = MIN_WINDOW;
     private float upperWindow = 1.0f;
@@ -21,19 +20,14 @@ final class CalibrationController {
     private float upperHal = Float.NaN;
     private float previousWindow = Float.NaN;
     private float previousMeasuredHal = Float.NaN;
-    private int previousMeasuredLevel = -1;
     private float lastHal = Float.NaN;
     private int lastLevel = -1;
     private int stableSamples;
     private int searchSteps;
-    private boolean sawDriverLevel;
-    private boolean foundLower;
-    private boolean foundUpper;
 
-    CalibrationController(float initialWindow, float requestedHal, int requestedDbv) {
+    CalibrationController(float requestedHal) {
         this.requestedHal = requestedHal;
-        this.requestedDbv = requestedDbv;
-        windowCandidate = Math.max(MIN_WINDOW, initialWindow);
+        windowCandidate = Math.max(MIN_WINDOW, requestedHal);
     }
 
     static boolean validTarget(float hal) {
@@ -44,19 +38,13 @@ final class CalibrationController {
         return windowCandidate;
     }
 
-    boolean sawDriverLevel() {
-        return sawDriverLevel;
-    }
-
-    Decision observe(boolean available, float hal, int driverLevel, int driverMaximum) {
-        if (driverMaximum > 0 && requestedDbv > driverMaximum) return Decision.OUT_OF_RANGE;
+    Decision observe(boolean available, float hal, int driverLevel) {
         if (!available || !Float.isFinite(hal) || hal < 0.0f || hal > 1.0f) {
             stableSamples = 0;
             return Decision.WAIT;
         }
 
         int level = driverLevel >= 0 ? driverLevel : -1;
-        sawDriverLevel |= level >= 0;
         float previousHal = lastHal;
         if (level == lastLevel && Math.abs(hal - previousHal) <= STABILITY_TOLERANCE) {
             stableSamples++;
@@ -69,40 +57,27 @@ final class CalibrationController {
             return Decision.WAIT;
         }
 
-        if (requestedDbv > 0) {
-            if (level < 0) return Decision.DRIVER_UNAVAILABLE;
-            if (level == requestedDbv) return Decision.MATCH;
-            return nextCandidate(level < requestedDbv, hal, level);
-        }
         if (Math.abs(hal - requestedHal) <= HAL_MATCH_TOLERANCE) {
             if (Math.abs(previousHal - requestedHal) > HAL_MATCH_TOLERANCE) return Decision.WAIT;
-            return level >= 0 ? Decision.MATCH : Decision.MATCH_WITHOUT_DBV;
+            return Decision.MATCH;
         }
-        return nextCandidate(hal < requestedHal, hal, level);
+        return nextCandidate(hal < requestedHal, hal);
     }
 
-    private Decision nextCandidate(boolean increase, float hal, int level) {
+    private Decision nextCandidate(boolean increase, float hal) {
         if (increase) {
             lowerWindow = windowCandidate;
             lowerHal = hal;
-            foundLower = true;
         } else {
             upperWindow = windowCandidate;
             upperHal = hal;
-            foundUpper = true;
         }
         if (++searchSteps >= MAX_SEARCH_STEPS || upperWindow <= lowerWindow) {
             return Decision.UNREACHABLE;
         }
 
-        boolean bracketed = foundLower && foundUpper;
-        float next;
-        if (requestedDbv > 0) {
-            next = bracketed || level == 0 || level == previousMeasuredLevel
-                    ? Float.NaN : windowCandidate * requestedDbv / level;
-        } else {
-            next = estimateWindow(hal, bracketed);
-        }
+        boolean bracketed = Float.isFinite(lowerHal) && Float.isFinite(upperHal);
+        float next = estimateWindow(hal, bracketed);
         if (!bracketed) {
             float edge = increase ? upperWindow : lowerWindow;
             if (Math.abs(edge - windowCandidate) < 0.002f || (increase ? next >= edge : next <= edge)) {
@@ -119,7 +94,6 @@ final class CalibrationController {
         }
         previousWindow = windowCandidate;
         previousMeasuredHal = hal;
-        previousMeasuredLevel = level;
         windowCandidate = next;
         stableSamples = 0;
         return Decision.CHANGE_TARGET;

@@ -217,10 +217,6 @@ public final class SettingsActivity extends ComponentActivity {
         if (supportsCalibration) calibrationLauncher.launch(CalibrationActivity.createIntent(this, level));
     }
 
-    public void testDriverLevel(int level) {
-        if (supportsCalibration) calibrationLauncher.launch(CalibrationActivity.createIntentForDriverLevel(this, level));
-    }
-
     private void startStatusUpdates() {
         if (observedService != null && service != null
                 && observedService.asBinder().equals(service.asBinder())) return;
