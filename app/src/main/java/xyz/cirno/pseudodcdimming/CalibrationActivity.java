@@ -9,7 +9,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.RemoteException;
-import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
 import android.view.View;
@@ -18,6 +17,9 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Toast;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class CalibrationActivity extends Activity {
     public static final String EXTRA_TARGET_HAL = "xyz.cirno.pseudodcdimming.calibration.target_hal";
@@ -35,9 +37,10 @@ public final class CalibrationActivity extends Activity {
     private final Binder owner = new Binder();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable sample = this::sampleReading;
+    private final Runnable sampleTimeout = this::failTimedOut;
     private IBacklightOverrideService service;
     private CalibrationController controller;
-    private long deadline;
+    private ExecutorService sampleWorker;
     private boolean brightnessApplied;
     private int requestedDbv;
     private int exitNotice;
@@ -149,7 +152,8 @@ public final class CalibrationActivity extends Activity {
             hideSystemBars();
 
             exitNotice = 0;
-            deadline = SystemClock.uptimeMillis() + TEST_BUDGET_MS;
+            sampleWorker = Executors.newSingleThreadExecutor(task -> new Thread(task, "DisplayCalibration"));
+            handler.postDelayed(sampleTimeout, TEST_BUDGET_MS);
             handler.postDelayed(sample, SETTLE_DELAY_MS);
         } catch (RemoteException | RuntimeException e) {
             Log.w(TAG, "Could not begin the brightness test", e);
@@ -186,23 +190,31 @@ public final class CalibrationActivity extends Activity {
     }
 
     private void sampleReading() {
-        if (service == null || controller == null) return;
-        if (SystemClock.uptimeMillis() >= deadline) {
-            if (requestedDbv > 0) {
-                fail(controller.sawDriverLevel() ? R.string.calibration_test_dbv_unreachable
-                        : R.string.calibration_test_driver_unavailable);
-            } else {
-                fail(R.string.calibration_test_hal_unstable);
+        var worker = sampleWorker;
+        var current = service;
+        if (worker == null || current == null) return;
+        worker.execute(() -> {
+            try {
+                var reading = current.getCalibrationReading();
+                handler.post(() -> {
+                    if (sampleWorker == worker) acceptReading(reading);
+                });
+            } catch (RemoteException | RuntimeException e) {
+                handler.post(() -> {
+                    if (sampleWorker != worker) return;
+                    Log.w(TAG, "Could not read the display during the brightness test", e);
+                    fail(R.string.calibration_test_service_unavailable);
+                });
             }
+        });
+    }
+
+    private void acceptReading(CalibrationReading reading) {
+        if (reading == null) {
+            handler.postDelayed(sample, SAMPLE_INTERVAL_MS);
             return;
         }
-
         try {
-            var reading = service.getCalibrationReading();
-            if (reading == null) {
-                handler.postDelayed(sample, SAMPLE_INTERVAL_MS);
-                return;
-            }
             switch (controller.observe(reading.available, reading.halBrightness,
                     reading.driverLevel, reading.driverMaximum)) {
                 case WAIT -> handler.postDelayed(sample, SAMPLE_INTERVAL_MS);
@@ -217,13 +229,14 @@ public final class CalibrationActivity extends Activity {
                 case UNREACHABLE -> fail(requestedDbv > 0 ? R.string.calibration_test_dbv_unreachable
                         : R.string.calibration_test_hal_unstable);
             }
-        } catch (RemoteException | RuntimeException e) {
-            Log.w(TAG, "Could not read the display during the brightness test", e);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not apply the display reading during the brightness test", e);
             fail(R.string.calibration_test_service_unavailable);
         }
     }
 
     private void complete(CalibrationReading reading, boolean driverAvailable) {
+        stopSampling();
         if (driverAvailable) {
             CalibrationProfile.remember(this, reading.driverLevel, reading.halBrightness);
         } else {
@@ -235,14 +248,31 @@ public final class CalibrationActivity extends Activity {
                 .putExtra(EXTRA_MEASURED_DBV, driverAvailable ? reading.driverLevel : -1));
     }
 
+    private void failTimedOut() {
+        if (requestedDbv > 0) {
+            fail(controller.sawDriverLevel() ? R.string.calibration_test_dbv_unreachable
+                    : R.string.calibration_test_driver_unavailable);
+        } else {
+            fail(R.string.calibration_test_hal_unstable);
+        }
+    }
+
     private void fail(int message) {
         setResult(RESULT_CANCELED, new Intent().putExtra(EXTRA_FAILURE_REASON, getString(message)));
         exitNotice = message;
         finish();
     }
 
-    private void releaseTest() {
+    private void stopSampling() {
         handler.removeCallbacks(sample);
+        handler.removeCallbacks(sampleTimeout);
+        var worker = sampleWorker;
+        sampleWorker = null;
+        if (worker != null) worker.shutdownNow();
+    }
+
+    private void releaseTest() {
+        stopSampling();
         var current = service;
         service = null;
         controller = null;

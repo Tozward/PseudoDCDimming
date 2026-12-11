@@ -25,6 +25,8 @@ import xyz.cirno.pseudodcdimming.IBacklightOverrideStateListener;
 
 public class BacklightOverrideService {
     private static final String TAG = "BacklightOverrideService";
+    private static final long CALIBRATION_RESTORE_DELAY_MS = 120;
+    private static final CalibrationState NO_CALIBRATION = new CalibrationState(null, null);
     // Adjacent to Android's invert-colors layer (300), without taking ownership of it.
     private static final int GAIN_LAYER = 299;
 
@@ -36,10 +38,10 @@ public class BacklightOverrideService {
     public final IBacklightOverrideService binderService = new BinderService();
     private final Runnable replayPreference = this::reapplyPreference;
     private final AtomicBoolean replayScheduled = new AtomicBoolean();
-    private final AtomicBoolean calibrationReplayRequested = new AtomicBoolean();
     private final Set<Integer> authorizedClientUids = ConcurrentHashMap.newKeySet();
 
-    private volatile CalibrationSession calibration;
+    private volatile CalibrationState calibration = NO_CALIBRATION;
+    private volatile CalibrationState replayingCalibration;
 
     private volatile BacklightAdapterProxy adapter;
     private volatile DisplayDeviceConfigProxy displayConfig;
@@ -101,8 +103,9 @@ public class BacklightOverrideService {
 
     void onPowerStateUpdated() {
         boolean ready = (displayGate.admission() & Os4DisplayGate.READY) != 0;
-        if (ready && !wasDisplayReady && (preference.enabled || calibration != null
-                || calibrationReplayRequested.get())) scheduleReplay();
+        if (ready && !wasDisplayReady && (preference.enabled || calibration.active() != null)) {
+            scheduleReplay();
+        }
         wasDisplayReady = ready;
     }
 
@@ -153,12 +156,29 @@ public class BacklightOverrideService {
 
     private void reapplyPreference() {
         replayScheduled.set(false);
+        var state = calibration;
+        if (state.restoring() != null) return;
         var current = adapter;
         if (current == null || !canDimDisplay(current)) return;
         var latest = last;
-        boolean forceReplay = calibrationReplayRequested.getAndSet(false);
-        if (!forceReplay && latest.dimmingAllowed && latest.effectivePreference == preference) return;
-        current.reapplyLatestRequest();
+        if (state.active() == null && latest.dimmingAllowed
+                && latest.effectivePreference == preference) return;
+        replayForState(current, state);
+    }
+
+    private void replayForState(BacklightAdapterProxy current, CalibrationState state) {
+        if (calibration != state) return;
+        replayingCalibration = state;
+        try {
+            current.reapplyLatestRequest();
+        } finally {
+            replayingCalibration = null;
+        }
+    }
+
+    boolean isObsoleteReplay(CalibrationState state) {
+        var replay = replayingCalibration;
+        return replay != null && replay != state && displayHandler.getLooper().isCurrentThread();
     }
 
     private BacklightOverridePreference getPreferenceForBinder() {
@@ -174,31 +194,35 @@ public class BacklightOverrideService {
         return last;
     }
 
-    CalibrationSession calibrationSession() {
+    CalibrationState calibrationState() {
         return calibration;
     }
 
-    BacklightOverrideState calculate(BacklightAdapterProxy current, CalibrationSession session,
+    BacklightOverrideState calculate(BacklightAdapterProxy current, CalibrationState calibrationAtEntry,
                                      float sdrLevel, float sdrNits, float level, float nits) {
         var previous = last;
         var request = previous.request.matches(sdrLevel, sdrNits, level, nits)
                 ? previous.request : new BacklightRequest(sdrLevel, sdrNits, level, nits);
         var pref = preference;
-        boolean canDim = session == null && DimmingPolicy.isValidLevel(level) && canDimDisplay(current);
+        boolean canDim = calibrationAtEntry.active() == null && DimmingPolicy.isValidLevel(level)
+                && canDimDisplay(current);
         if (previous.matches(request, pref, canDim)) return previous;
         var config = displayConfig;
         return DimmingPolicy.adjust(request, pref, config == null ? Float.NaN
                 : config.minimumBacklightNits, canDim);
     }
 
-    void finishBacklight(BacklightAdapterProxy current, CalibrationSession sessionAtEntry,
+    void finishBacklight(BacklightAdapterProxy current, CalibrationState calibrationAtEntry,
                          BacklightOverrideState state, boolean galleryHdrBoost) {
         boolean changed;
-        boolean calibrationChanged;
+        boolean replayForActiveCalibration;
         synchronized (this) {
             if (adapter != current) return;
-            var activeSession = calibration;
-            calibrationChanged = sessionAtEntry != activeSession;
+            var currentCalibration = calibration;
+            var activeSession = currentCalibration.active();
+            boolean calibrationUnchanged = calibrationAtEntry == currentCalibration;
+            replayForActiveCalibration = activeSession != null && !calibrationUnchanged
+                    && calibrationAtEntry.active() == null;
             int admission = DimmingPolicy.isValidLevel(state.request.backlightLevel)
                     ? displayAdmission(current) : 0;
             boolean ready = (admission & Os4DisplayGate.READY) != 0;
@@ -215,13 +239,16 @@ public class BacklightOverrideService {
                 current.forget();
             }
             if (activeSession != null) {
-                activeSession.reading = !calibrationChanged && ready && unmodified
+                activeSession.reading = calibrationUnchanged && ready && unmodified
                         && appliedGain == 1.0f ? state.overrideRequest : BacklightRequest.INVALID;
             }
             changed = last != state;
             if (changed) last = state;
+            if (ready && calibrationUnchanged && currentCalibration.restoring() != null) {
+                calibration = new CalibrationState(null, null);
+            }
         }
-        if (calibrationChanged) requestCalibrationReplay();
+        if (replayForActiveCalibration) scheduleReplay();
         if (changed) scheduleCallback();
     }
 
@@ -233,7 +260,7 @@ public class BacklightOverrideService {
         if (owner == null || displayHandler == null) return false;
         synchronized (this) {
             if (adapter == null) return false;
-            var current = calibration;
+            var current = calibration.active();
             if (current != null) return current.uid == uid && current.owner.equals(owner);
             var session = new CalibrationSession(owner, uid);
             try {
@@ -241,16 +268,22 @@ public class BacklightOverrideService {
             } catch (RemoteException e) {
                 return false;
             }
-            calibration = session;
+            var restoring = calibration.restoring();
+            if (restoring != null) displayHandler.removeCallbacks(restoring);
+            calibration = new CalibrationState(session, null);
         }
-        requestCalibrationReplay();
+        scheduleReplay();
         return true;
     }
 
     private void endCalibration(CalibrationSession session, boolean unlink) {
         synchronized (this) {
-            if (calibration != session) return;
-            calibration = null;
+            if (calibration.active() != session) return;
+            calibration = new CalibrationState(null, session);
+            // Let WindowManager restore the window's brightness before we fall back to replay.
+            if (!displayHandler.postDelayed(session, CALIBRATION_RESTORE_DELAY_MS)) {
+                calibration = new CalibrationState(null, null);
+            }
         }
         if (unlink) {
             try {
@@ -259,18 +292,28 @@ public class BacklightOverrideService {
                 // The owner may already be dead.
             }
         }
-        requestCalibrationReplay();
     }
 
-    private void requestCalibrationReplay() {
-        calibrationReplayRequested.set(true);
-        scheduleReplay();
+    private void restoreAfterCalibration(CalibrationSession session) {
+        var state = calibration;
+        if (state.restoring() != session) return;
+        try {
+            var current = adapter;
+            if (current == null || !canDimDisplay(current)) return;
+            var latest = last;
+            if (latest.dimmingAllowed && latest.effectivePreference == preference) return;
+            replayForState(current, state);
+        } finally {
+            synchronized (this) {
+                if (calibration == state) calibration = new CalibrationState(null, null);
+            }
+        }
     }
 
     private void invalidateCalibrationReading() {
-        if (calibration == null) return;
+        if (calibration.active() == null) return;
         synchronized (this) {
-            var session = calibration;
+            var session = calibration.active();
             if (session != null) session.reading = BacklightRequest.INVALID;
         }
     }
@@ -297,18 +340,20 @@ public class BacklightOverrideService {
     }
 
     private synchronized BacklightRequest acceptedCalibrationRequest(
-            BacklightAdapterProxy current, CalibrationSession session, int uid) {
-        if (current == null || session != calibration || !current.hasRequestToReplay()
-                || !canDimDisplay(current)
-                || (session != null && session.uid != uid)) return null;
+            BacklightAdapterProxy current, CalibrationState state, int uid) {
+        var active = state.active();
+        if (current == null || state != calibration || !current.hasRequestToReplay()
+                || !canDimDisplay(current) || (active != null && active.uid != uid)) return null;
 
-        var request = session == null ? last.overrideRequest : session.reading;
+        var request = active == null ? last.overrideRequest : active.reading;
         return DimmingPolicy.isValidLevel(request.sdrBacklightLevel)
                 && Float.isFinite(request.sdrBacklightNits) && request.sdrBacklightNits >= 0.0f
                 ? request : null;
     }
 
-    final class CalibrationSession implements IBinder.DeathRecipient {
+    record CalibrationState(CalibrationSession active, CalibrationSession restoring) {}
+
+    private final class CalibrationSession implements IBinder.DeathRecipient, Runnable {
         private final IBinder owner;
         private final int uid;
         private BacklightRequest reading = BacklightRequest.INVALID;
@@ -321,6 +366,11 @@ public class BacklightOverrideService {
         @Override
         public void binderDied() {
             endCalibration(this, false);
+        }
+
+        @Override
+        public void run() {
+            restoreAfterCalibration(this);
         }
     }
 
@@ -379,7 +429,7 @@ public class BacklightOverrideService {
     }
 
     synchronized boolean setDimmingGain(BacklightAdapterProxy current, float gain) {
-        return (gain == 1.0f || (calibration == null && canDimDisplay(current))) && setTransformGain(gain);
+        return (gain == 1.0f || (calibration.active() == null && canDimDisplay(current))) && setTransformGain(gain);
     }
 
     synchronized boolean setTransformGain(float gain) {
@@ -451,7 +501,7 @@ public class BacklightOverrideService {
 
         @Override
         public void stopCalibration(IBinder owner) {
-            var session = calibration;
+            var session = calibration.active();
             if (session != null && session.uid == Binder.getCallingUid() && session.owner.equals(owner)) {
                 endCalibration(session, true);
             }

@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="calibration_test_primary_display">请在手机主屏上全屏打开测试。</string>
-    <string name="calibration_test_invalid_target">请输入大于零的亮度或面板 DBV。</string>
+    <string name="calibration_test_invalid_target">请输入大于零的亮度或面板DBV。</string>
     <string name="calibration_test_service_unavailable">当前无法启动显示校准服务。</string>
-    <string name="calibration_test_dbv_range">请求的 DBV 超过了面板报告的上限。</string>
-    <string name="calibration_test_dbv_unreachable">面板未能稳定在请求的 DBV，未保存对应值。</string>
-    <string name="calibration_test_driver_unavailable">无法从面板驱动读取当前 DBV，未保存对应值。</string>
+    <string name="calibration_test_dbv_range">请求的DBV超过了面板报告的上限。</string>
+    <string name="calibration_test_dbv_unreachable">面板未能稳定在请求的DBV，未保存对应值。</string>
+    <string name="calibration_test_driver_unavailable">无法从面板驱动读取当前DBV，未保存对应值。</string>
     <string name="calibration_test_hal_unstable">屏幕未能稳定在请求的亮度，未保存对应值。</string>
 </resources>

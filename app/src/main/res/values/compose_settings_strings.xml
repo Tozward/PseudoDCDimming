@@ -11,7 +11,7 @@
     <string name="brightness_percentage">Percentage</string>
     <string name="brightness_percent_label">Hardware brightness (%)</string>
     <string name="driver_level">Driver level (DBV)</string>
-    <string name="saved_mapping">This display’s mapping is %1$s%%</string>
+    <string name="saved_mapping">DBV %1$d measured at %2$s%%</string>
     <string name="mapping_missing">Measure this level before saving it as a threshold.</string>
     <string name="reading_unavailable">Unavailable</string>
     <string name="current_measurement">Current readback: %1$s</string>
@@ -19,4 +19,6 @@
     <string name="white_screen_exit_summary">Use the system Back gesture to finish the white screen test.</string>
     <string name="save_brightness">Save</string>
     <string name="start_white_test">Start test</string>
+    <string name="current_threshold">Saved threshold %1$s%%</string>
+    <string name="calibration_readout">HAL %1$s%% · calibrated %2$s cd/m² · DBV %3$s</string>
 </resources>

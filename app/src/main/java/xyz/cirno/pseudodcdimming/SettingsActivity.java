@@ -18,7 +18,7 @@ public final class SettingsActivity extends ComponentActivity {
     private static final String TAG = "SettingsActivity";
     private static final String APPEARANCE = "appearance";
     private final HandlerTimer updateTimer = new HandlerTimer(
-            new Handler(Looper.getMainLooper()), 100, this::render);
+            new Handler(Looper.getMainLooper()), 100, this::renderStatus);
     private final Runnable onRemoteServiceChanged = this::refreshSettings;
     private final IBacklightOverrideStateListener listener = new IBacklightOverrideStateListener.Stub() {
         @Override
@@ -58,7 +58,7 @@ public final class SettingsActivity extends ComponentActivity {
     public record Status(BacklightRequest requested, BacklightRequest actual, float gain) {}
 
     public record ScreenState(BacklightOverridePreference preference, boolean editable, boolean supportsCalibration,
-                              boolean miuix, int errorTitle, int errorMessage, Status status,
+                              boolean miuix, int errorTitle, int errorMessage,
                               CalibrationReading lastTest, int resumeCount) {}
 
     @Override
@@ -132,8 +132,12 @@ public final class SettingsActivity extends ComponentActivity {
     private void render() {
         if (ui != null) {
             ui.show(new ScreenState(preference, preference != null && remoteConfig != null,
-                    supportsCalibration, miuix, errorTitle, errorMessage, latestStatus, lastTest, resumeCount));
+                    supportsCalibration, miuix, errorTitle, errorMessage, lastTest, resumeCount));
         }
+    }
+
+    private void renderStatus() {
+        if (ui != null) ui.showStatus(latestStatus);
     }
 
     private static boolean writeConfig(SharedPreferences config, BacklightOverridePreference pref) {
@@ -192,6 +196,7 @@ public final class SettingsActivity extends ComponentActivity {
     }
 
     public void useMiuix(boolean enabled) {
+        if (miuix == enabled) return;
         miuix = enabled;
         getPreferences(MODE_PRIVATE).edit().putBoolean(APPEARANCE, enabled).apply();
         render();

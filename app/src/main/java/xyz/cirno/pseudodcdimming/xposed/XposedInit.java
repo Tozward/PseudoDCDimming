@@ -125,7 +125,8 @@ public class XposedInit extends XposedModule {
         install(method, chain -> {
             var adapter = service.getAdapter(chain.getThisObject());
             if (adapter == null) return chain.proceed();
-            var calibration = service.calibrationSession();
+            var calibration = service.calibrationState();
+            if (service.isObsoleteReplay(calibration)) return null;
             var update = service.calculate(adapter, calibration, (float) chain.getArg(0), (float) chain.getArg(1),
                     (float) chain.getArg(2), (float) chain.getArg(3));
             boolean gainSetEarly = false;

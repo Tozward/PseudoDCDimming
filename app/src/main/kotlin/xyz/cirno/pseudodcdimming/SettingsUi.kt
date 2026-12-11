@@ -41,6 +41,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +79,7 @@ import java.math.RoundingMode
 
 class SettingsUi(private val activity: SettingsActivity) {
     private var state by mutableStateOf<SettingsActivity.ScreenState?>(null)
+    private val displayStatus = mutableStateOf<SettingsActivity.Status?>(null)
 
     fun attach() {
         activity.enableEdgeToEdge()
@@ -85,13 +87,16 @@ class SettingsUi(private val activity: SettingsActivity) {
             val screen = state ?: return@setContent
             val dark = isSystemInDarkTheme()
             if (screen.miuix()) {
-                MiuixTheme(colors = if (dark) miuixDark() else miuixLight()) {
-                    SettingsPage(activity, screen, true)
+                val colors = remember(dark) { if (dark) miuixDark() else miuixLight() }
+                MiuixTheme(colors = colors) {
+                    SettingsPage(activity, screen, displayStatus, true)
                 }
             } else {
-                MaterialTheme(colorScheme = if (dark) dynamicDarkColorScheme(activity)
-                    else dynamicLightColorScheme(activity)) {
-                    SettingsPage(activity, screen, false)
+                val colors = remember(activity, dark) {
+                    if (dark) dynamicDarkColorScheme(activity) else dynamicLightColorScheme(activity)
+                }
+                MaterialTheme(colorScheme = colors) {
+                    SettingsPage(activity, screen, displayStatus, false)
                 }
             }
         }
@@ -100,17 +105,20 @@ class SettingsUi(private val activity: SettingsActivity) {
     fun show(value: SettingsActivity.ScreenState) {
         state = value
     }
+
+    fun showStatus(value: SettingsActivity.Status?) {
+        displayStatus.value = value
+    }
 }
 
 private enum class Editor { Percentage, Driver, Test }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.ScreenState, miuix: Boolean) {
+private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.ScreenState,
+                         status: State<SettingsActivity.Status?>, miuix: Boolean) {
     var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
     val title = stringResource(R.string.app_name)
-    val materialScroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val miuixScroll = MiuixScrollBehavior()
     val page: @Composable (PaddingValues) -> Unit = { insets ->
         val pref = state.preference()
         Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
@@ -149,14 +157,7 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
                         SettingRow(miuix, stringResource(R.string.last_measurement), describeReading(reading))
                     }
                 }
-                state.status()?.let { status ->
-                    SectionLabel(miuix, stringResource(R.string.status_header))
-                    Group(miuix) {
-                        SettingRow(miuix, stringResource(R.string.target_brightness_title), describeRequest(status.requested()))
-                        SettingRow(miuix, stringResource(R.string.hal_brightness_title), describeRequest(status.actual()))
-                        SettingRow(miuix, stringResource(R.string.gain_title), decimal(status.gain(), 5))
-                    }
-                }
+                DisplayStatus(miuix, status)
                 Group(miuix) {
                     SettingRow(miuix, stringResource(R.string.appearance_title)) {
                         SkinSelector(miuix, activity::useMiuix)
@@ -179,17 +180,30 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
         }
     }
     if (miuix) {
+        val miuixScroll = MiuixScrollBehavior()
         MiuixScaffold(
             modifier = Modifier.nestedScroll(miuixScroll.nestedScrollConnection),
             topBar = { MiuixTopAppBar(title, scrollBehavior = miuixScroll) },
             content = page,
         )
     } else {
+        val materialScroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         Scaffold(
             modifier = Modifier.nestedScroll(materialScroll.nestedScrollConnection),
             topBar = { LargeTopAppBar(title = { Text(title) }, scrollBehavior = materialScroll) },
             content = page,
         )
+    }
+}
+
+@Composable
+private fun DisplayStatus(miuix: Boolean, status: State<SettingsActivity.Status?>) {
+    val measured = status.value ?: return
+    SectionLabel(miuix, stringResource(R.string.status_header))
+    Group(miuix) {
+        SettingRow(miuix, stringResource(R.string.target_brightness_title), describeRequest(measured.requested()))
+        SettingRow(miuix, stringResource(R.string.hal_brightness_title), describeRequest(measured.actual()))
+        SettingRow(miuix, stringResource(R.string.gain_title), decimal(measured.gain(), 5))
     }
 }
 
@@ -349,8 +363,14 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
             }
             if (useDriver && driver != null) {
                 ThemeText(miuix, if (mapped != null)
-                    stringResource(R.string.saved_mapping, percentage(mapped))
+                    stringResource(R.string.saved_mapping, driver, percentage(mapped))
                     else stringResource(R.string.mapping_missing), small = true)
+            }
+            if (editor == Editor.Driver) {
+                state.preference()?.let {
+                    ThemeText(miuix, stringResource(R.string.current_threshold, percentage(it.minimumOverrideBacklightLevel)),
+                        small = true)
+                }
             }
             if (editor != Editor.Percentage) {
                 val reading = currentReading
@@ -360,7 +380,9 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
                 state.lastTest()?.takeIf { it.available }?.let {
                     ThemeText(miuix, stringResource(R.string.previous_measurement, describeReading(it)), small = true)
                 }
-                ThemeText(miuix, stringResource(R.string.white_screen_exit_summary), small = true)
+                if (editor == Editor.Test) {
+                    ThemeText(miuix, stringResource(R.string.white_screen_exit_summary), small = true)
+                }
             }
         }
     }
@@ -395,7 +417,10 @@ private fun ThemeText(miuix: Boolean, text: String, small: Boolean) {
 private val percentagePattern = Regex("""\d{0,3}([.,]\d{0,4})?""")
 private val driverPattern = Regex("""\d{0,5}""")
 
-private fun percentage(value: Float) = decimal(value.toDouble() * 100, 4)
+private fun percentage(value: Float): String =
+    if (value.isFinite()) BigDecimal.valueOf(value.toDouble() * 100).setScale(4, RoundingMode.HALF_UP)
+        .toPlainString()
+    else "—"
 private fun decimal(value: Float, digits: Int) = decimal(value.toDouble(), digits)
 
 private fun decimal(value: Double, digits: Int): String =
@@ -414,5 +439,6 @@ private fun describeReading(reading: CalibrationReading): String {
     val driver = if (reading.driverLevel < 0) stringResource(R.string.reading_unavailable)
         else if (reading.driverMaximum > 0) "${reading.driverLevel}/${reading.driverMaximum}"
         else reading.driverLevel.toString()
-    return "${percentage(reading.halBrightness)}% · ${decimal(reading.nits, 2)} cd/m² · ${stringResource(R.string.driver_level)} $driver"
+    return stringResource(R.string.calibration_readout, percentage(reading.halBrightness),
+        decimal(reading.nits, 2), driver)
 }
