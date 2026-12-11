@@ -44,7 +44,7 @@ jobs:
         if: ${{ !inputs.validated_run_id || !inputs.sign_compatibility_apk }}
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]]; then
-            sdkmanager "platforms;android-37"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-37"
           fi
 
       - name: Build and verify
