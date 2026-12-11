@@ -66,7 +66,7 @@ final class Os4DisplayGate {
                         try {
                             result = chain.proceed();
                         } finally {
-                            calibration.leave();
+                            calibration.leave(target);
                         }
                     }
                     service.onPowerStateUpdated();

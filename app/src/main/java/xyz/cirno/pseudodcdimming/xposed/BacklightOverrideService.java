@@ -31,6 +31,7 @@ import xyz.cirno.pseudodcdimming.IBacklightOverrideStateListener;
 public class BacklightOverrideService {
     private static final String TAG = "BacklightOverrideService";
     private static final long CALIBRATION_RESTORE_TIMEOUT_MS = 1_500;
+    private static final float CALIBRATION_MATCH_TOLERANCE = 0.0000004f;
     private static final int MAX_REPAIRS = 2;
     private static final long GAIN_CLEAR_RETRY_DELAY_MS = 16;
     private static final CalibrationState NO_CALIBRATION = new CalibrationState(null, null, Float.NaN);
@@ -154,21 +155,40 @@ public class BacklightOverrideService {
                 && canDimDisplay(current) && !current.hasHdrLayers();
     }
 
+    void onCalibrationTemporaryStrategy(CalibrationState state) {
+        if (state.selection == null) setCalibrationSelection(state, state.targetHal(), state.targetHal());
+    }
+
+    boolean setCalibrationSelection(CalibrationState state, float sdr, float total) {
+        var current = adapter;
+        if (calibration.get() != state || current == null || !canDimDisplay(current) || current.hasHdrLayers()
+                || !DimmingPolicy.isValidLevel(sdr) || !DimmingPolicy.isValidLevel(total)) return false;
+        var previous = state.selection;
+        if (previous == null || previous.sdr() != sdr || previous.total() != total) {
+            state.selection = new SelectedBrightness(sdr, total);
+        }
+        return true;
+    }
+
     void onCalibrationBrightnessSelected(CalibrationState state, float sdr, float total) {
-        if (calibration.get() != state) return;
-        state.selection = new SelectedBrightness(sdr, total);
+        if (!setCalibrationSelection(state, sdr, total)) return;
         var applied = last.get();
         // PhotonicModulator may skip a native request when its target has not changed.
-        if ((applied.calibration() != state || !applied.complete())
-                && applied.original() != null && matchesCalibrationSelection(state, applied.original().request())) {
+        if (applied.original() == null || !matchesCalibrationSelection(state, applied.original().request())) return;
+        if (state.restoring() != null || applied.calibration() != state || !applied.complete()
+                || applied.state().overrideRequest != applied.state().request) {
             scheduleReplay();
         }
     }
 
     private boolean matchesCalibrationSelection(CalibrationState state, BacklightRequest request) {
         var selected = state.selection;
-        return selected != null && selected.sdr() == request.sdrBacklightLevel
-                && selected.total() == request.backlightLevel;
+        return selected != null && Math.abs(selected.sdr() - request.sdrBacklightLevel) <= CALIBRATION_MATCH_TOLERANCE
+                && Math.abs(selected.total() - request.backlightLevel) <= CALIBRATION_MATCH_TOLERANCE;
+    }
+
+    private boolean isCalibrationTarget(CalibrationState state, BacklightRequest request) {
+        return state.active() != null && matchesCalibrationSelection(state, request);
     }
 
     void onDisplayCommitted(Object device) {
@@ -403,7 +423,7 @@ public class BacklightOverrideService {
         var request = previous.request.matches(sdrLevel, sdrNits, level, nits)
                 ? previous.request : new BacklightRequest(sdrLevel, sdrNits, level, nits);
         var pref = preference;
-        boolean canDim = calibrationAtEntry.active() == null && DimmingPolicy.isValidLevel(level)
+        boolean canDim = !isCalibrationTarget(calibrationAtEntry, request) && DimmingPolicy.isValidLevel(level)
                 && DimmingPolicy.allowsContentDimming(current.hasHdrLayers(), galleryHdrBoost)
                 && canDimDisplay(current);
         if (previous.matches(request, pref, canDim)) return previous;
@@ -419,10 +439,12 @@ public class BacklightOverrideService {
         int admission = DimmingPolicy.isValidLevel(state.request.backlightLevel) ? displayAdmission(current) : 0;
         boolean ready = (admission & Os4DisplayGate.READY) != 0;
         var observedCalibration = calibration.get();
-        boolean defer = !unmodified && (!ready || observedCalibration.active() != null || current.hasHdrLayers());
+        boolean defer = !unmodified && (!ready || isCalibrationTarget(observedCalibration, state.request)
+                || current.hasHdrLayers());
         long gainToken = -1;
-        if (!defer && currentCall(current, sequence, power, replay)) {
-            gainToken = commitGain(current, sequence, power, replay, unmodified ? 1.0f : state.transformGain());
+        if (!defer && atEntry == observedCalibration && currentCall(current, sequence, power, replay)) {
+            gainToken = commitGain(current, sequence, power, replay, atEntry, state.request,
+                    unmodified ? 1.0f : state.transformGain());
         }
         boolean complete = gainToken >= 0 && !needsRetry
                 && atEntry == observedCalibration && state.effectivePreference == preference;
@@ -565,7 +587,8 @@ public class BacklightOverrideService {
                 || applied.calibration().active() != active
                 || !applied.complete() || !order.current(applied.sequence(), applied.power())
                 || (active != null && (active.uid != uid || applied.calibration() != state
-                        || applied.state().overrideRequest != applied.state().request))) return null;
+                        || applied.state().overrideRequest != applied.state().request
+                        || !isCalibrationTarget(state, applied.state().request)))) return null;
         var request = applied.state().overrideRequest;
         return DimmingPolicy.isValidLevel(request.sdrBacklightLevel)
                 && Float.isFinite(request.sdrBacklightNits) && request.sdrBacklightNits >= 0.0f
@@ -710,11 +733,11 @@ public class BacklightOverrideService {
     }
 
     private long commitGain(BacklightAdapterProxy current, long sequence, long power,
-                            ReplayContext replay, float gain) {
+                            ReplayContext replay, CalibrationState atEntry, BacklightRequest request, float gain) {
         if (!tryTransform()) return -1;
         try {
-            if (!currentCall(current, sequence, power, replay)
-                    || (gain < 1.0f && (calibration.get().active() != null || current.hasHdrLayers()))) return -1;
+            if (!currentCall(current, sequence, power, replay) || calibration.get() != atEntry
+                    || (gain < 1.0f && (isCalibrationTarget(atEntry, request) || current.hasHdrLayers()))) return -1;
             boolean sent = sendGainLocked(gain);
             return recordGainLocked(gain, sent && currentCall(current, sequence, power, replay));
         } finally {

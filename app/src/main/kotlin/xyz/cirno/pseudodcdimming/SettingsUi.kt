@@ -366,8 +366,8 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
     if (!saving) {
         LaunchedEffect(state.resumeCount(), state.supportsCalibration()) {
             if (!state.supportsCalibration()) return@LaunchedEffect
-            // The test window and the module both restore brightness after returning.
-            repeat(6) { attempt ->
+            // Wait for the display to publish the restored system brightness.
+            repeat(15) { attempt ->
                 if (attempt > 0) delay(120)
                 val reading = suspendCancellableCoroutine<CalibrationReading?> { continuation ->
                     activity.readCalibration { continuation.resume(it) }
