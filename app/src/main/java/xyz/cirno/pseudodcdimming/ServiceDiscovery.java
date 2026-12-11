@@ -3,61 +3,52 @@ package xyz.cirno.pseudodcdimming;
 import android.content.Context;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.util.Log;
 
 public class ServiceDiscovery {
     public static final int TRANSACTION_SERVICE_DISCOVERY = 0x67000000 | 114514;
-    private static boolean _isVersionMismatch = false;
+    private static final String TAG = "ServiceDiscovery";
+    private static final Result UNAVAILABLE = new Result(null, false, false);
     private static IBinder displayManager;
 
+    record Result(IBacklightOverrideService service, boolean versionMismatch, boolean remoteConfig) {}
+
     private static IBinder getDisplayManager() {
-        if (displayManager == null) {
+        if (displayManager == null || !displayManager.isBinderAlive()) {
             try {
                 displayManager = ServiceManager.getService(Context.DISPLAY_SERVICE);
-            } catch (Exception e) {
-                Log.e("IPCUtil", "failed to call ServiceManager.getService, module not enabled?");
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Could not obtain the display service", e);
+                return null;
             }
         }
         return displayManager;
     }
 
-    public static boolean isVersionMismatch() {
-        if (displayManager == null) {
-            getDisplayManager();
-        }
-        return _isVersionMismatch;
-    }
-
-    public static IBacklightOverrideService getService() {
+    static Result discover() {
         final var ds = getDisplayManager();
-        if (ds == null) {
-            return null;
-        }
+        if (ds == null) return UNAVAILABLE;
 
         final var req = Parcel.obtain();
         final var resp = Parcel.obtain();
         try {
-            var status = ds.transact(TRANSACTION_SERVICE_DISCOVERY, req, resp, 0);
-            if (status) {
-                var result2 = ServiceDiscoveryResult.CREATOR.createFromParcel(resp);
-                if (result2.version == 0) {
-                    return null;
-                }
-                if (result2.version != IBacklightOverrideService.VERSION) {
-                    _isVersionMismatch = true;
-                    return null;
-                }
-                _isVersionMismatch = false;
-                return IBacklightOverrideService.Stub.asInterface(result2.service);
+            if (!ds.transact(TRANSACTION_SERVICE_DISCOVERY, req, resp, 0)) return UNAVAILABLE;
+
+            var reply = ServiceDiscoveryResult.CREATOR.createFromParcel(resp);
+            if (reply.version == 0) return UNAVAILABLE;
+            if (reply.version != IBacklightOverrideService.VERSION) {
+                return new Result(null, true, false);
             }
-        } catch (Exception e) {
-            // ignore
+            return new Result(IBacklightOverrideService.Stub.asInterface(reply.service),
+                    false, reply.remoteConfig);
+        } catch (RemoteException | RuntimeException e) {
+            Log.w(TAG, "Could not discover the module service", e);
         } finally {
             req.recycle();
             resp.recycle();
         }
-        return null;
+        return UNAVAILABLE;
     }
-
 }

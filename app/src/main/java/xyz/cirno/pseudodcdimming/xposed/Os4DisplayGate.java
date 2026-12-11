@@ -4,9 +4,7 @@ import android.view.Display;
 
 import java.lang.reflect.Field;
 
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
+import io.github.libxposed.api.XposedInterface;
 
 final class Os4DisplayGate {
     static final int NORMAL_REQUEST = 1;
@@ -28,40 +26,38 @@ final class Os4DisplayGate {
     private final Field waitingForDoze;
     private volatile Object controller;
 
-    Os4DisplayGate(Class<?> controllerClass) {
-        displayId = XposedHelpers.findField(controllerClass, "mDisplayId");
-        powerRequest = XposedHelpers.findField(controllerClass, "mPowerRequest");
+    Os4DisplayGate(Class<?> controllerClass) throws ReflectiveOperationException {
+        displayId = Reflect.field(controllerClass, "mDisplayId");
+        powerRequest = Reflect.field(controllerClass, "mPowerRequest");
         var requestClass = powerRequest.getType();
-        policy = XposedHelpers.findField(requestClass, "policy");
-        dimPolicy = XposedHelpers.getStaticIntField(requestClass, "POLICY_DIM");
-        brightPolicy = XposedHelpers.getStaticIntField(requestClass, "POLICY_BRIGHT");
-        controllerEarly = XposedHelpers.findField(controllerClass, "mScreenActiveEarly");
-        requestEarly = XposedHelpers.findField(requestClass, "mScreenActiveEarly");
-        powerState = XposedHelpers.findField(controllerClass, "mPowerState");
-        stateEarly = XposedHelpers.findField(powerState.getType(), "mScreenActiveEarly");
-        fadeLevel = XposedHelpers.findField(powerState.getType(), "mColorFadeLevel");
-        reportedState = XposedHelpers.findField(controllerClass, "mReportedScreenStateToPolicy");
-        reportedOn = XposedHelpers.getStaticIntField(controllerClass, "REPORTED_TO_POLICY_SCREEN_ON");
-        onUnblocker = XposedHelpers.findField(controllerClass, "mPendingScreenOnUnblocker");
-        waitingForDoze = XposedHelpers.findField(controllerClass, "mWaitingForScreenOnFromDozeReady");
+        policy = Reflect.field(requestClass, "policy");
+        dimPolicy = Reflect.field(requestClass, "POLICY_DIM").getInt(null);
+        brightPolicy = Reflect.field(requestClass, "POLICY_BRIGHT").getInt(null);
+        controllerEarly = Reflect.field(controllerClass, "mScreenActiveEarly");
+        requestEarly = Reflect.field(requestClass, "mScreenActiveEarly");
+        powerState = Reflect.field(controllerClass, "mPowerState");
+        stateEarly = Reflect.field(powerState.getType(), "mScreenActiveEarly");
+        fadeLevel = Reflect.field(powerState.getType(), "mColorFadeLevel");
+        reportedState = Reflect.field(controllerClass, "mReportedScreenStateToPolicy");
+        reportedOn = Reflect.field(controllerClass, "REPORTED_TO_POLICY_SCREEN_ON").getInt(null);
+        onUnblocker = Reflect.field(controllerClass, "mPendingScreenOnUnblocker");
+        waitingForDoze = Reflect.field(controllerClass, "mWaitingForScreenOnFromDozeReady");
     }
 
-    void observe(Class<?> controllerClass, BacklightOverrideService service) {
-        XposedHelpers.findAndHookMethod(controllerClass, "updatePowerState", new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
-                if (displayId.getInt(param.thisObject) != Display.DEFAULT_DISPLAY) return;
-                if (controller == null) XposedBridge.log("Pseudo DC: observing the HyperOS 4 display policy");
-                controller = param.thisObject;
-            }
-
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                if (param.thisObject == controller && !param.hasThrowable()) {
+    void observe(XposedInterface xposed, Class<?> controllerClass, BacklightOverrideService service)
+            throws NoSuchMethodException {
+        xposed.hook(Reflect.method(controllerClass, "updatePowerState"))
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept(chain -> {
+                    var target = chain.getThisObject();
+                    if (target != controller) {
+                        if (displayId.getInt(target) != Display.DEFAULT_DISPLAY) return chain.proceed();
+                        controller = target;
+                    }
+                    var result = chain.proceed();
                     service.onPowerStateUpdated();
-                }
-            }
-        });
+                    return result;
+                });
     }
 
     private boolean isNormalRequest(Object current, Object request, Object state)

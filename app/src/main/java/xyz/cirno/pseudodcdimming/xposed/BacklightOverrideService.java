@@ -12,11 +12,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import de.robv.android.xposed.XSharedPreferences;
-import de.robv.android.xposed.XposedHelpers;
 import xyz.cirno.pseudodcdimming.BacklightOverridePreference;
 import xyz.cirno.pseudodcdimming.BacklightRequest;
-import xyz.cirno.pseudodcdimming.BuildConfig;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideService;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideStateListener;
 
@@ -28,6 +25,7 @@ public class BacklightOverrideService {
     private final ClassLoader systemServerClassLoader;
     private final Handler displayHandler;
     private final Os4DisplayGate displayGate;
+    private final BacklightOverridePreference initialPreference;
     private boolean wasDisplayReady;
     public final IBacklightOverrideService binderService = new BinderService();
     private final Runnable replayPreference = this::reapplyPreference;
@@ -51,14 +49,15 @@ public class BacklightOverrideService {
     private float[] reusableGainMatrix;
 
     BacklightOverrideService(ClassLoader classLoader, Handler displayHandler,
-                             Os4DisplayGate displayGate) {
+                             Os4DisplayGate displayGate, BacklightOverridePreference initialPreference) {
         systemServerClassLoader = classLoader;
         this.displayHandler = displayHandler;
         this.displayGate = displayGate;
+        this.initialPreference = initialPreference;
     }
 
     void attachDisplay(BacklightAdapterProxy adapter, DisplayDeviceConfigProxy config) {
-        var persisted = displayConfig == null ? readPersistentPreference() : getPreferenceForBinder();
+        var persisted = displayConfig == null ? initialPreference : getPreferenceForBinder();
         displayConfig = config;
         last = BacklightOverrideState.INVALID;
         this.adapter = adapter;
@@ -115,19 +114,6 @@ public class BacklightOverrideService {
         if (current != null && current.isDisplay(physicalId) && !canDimDisplay(current)) {
             setTransformGain(1.0f);
         }
-    }
-
-    private BacklightOverridePreference readPersistentPreference() {
-        var pref = new BacklightOverridePreference();
-        try {
-            var xsp = new XSharedPreferences(BuildConfig.APPLICATION_ID, "config");
-            pref.enabled = xsp.getBoolean("enabled", false);
-            pref.minimumOverrideBacklightLevel = xsp.getFloat("minimum_brightness", 0.0f);
-            pref.duplicateApplicationWorkaround = xsp.getBoolean("gain_applied_twice", false);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Could not read saved preferences", e);
-        }
-        return pref;
     }
 
     private void setPreference(BacklightOverridePreference pref, boolean refreshDisplay) {
@@ -238,10 +224,11 @@ public class BacklightOverrideService {
         if (gainLayerOccupied) return false;
         if (transformManager == null) {
             try {
-                var localServices = XposedHelpers.findClass("com.android.server.LocalServices", systemServerClassLoader);
-                var managerType = XposedHelpers.findClass(
-                        "com.android.server.display.color.DisplayTransformManager", systemServerClassLoader);
-                var manager = XposedHelpers.callStaticMethod(localServices, "getService", managerType);
+                var localServices = Reflect.type(systemServerClassLoader, "com.android.server.LocalServices");
+                var managerType = Reflect.type(systemServerClassLoader,
+                        "com.android.server.display.color.DisplayTransformManager");
+                var manager = Reflect.method(localServices, "getService", Class.class)
+                        .invoke(null, managerType);
                 if (manager == null) return false;
                 var candidate = new DisplayTransformManagerProxy(manager);
                 if (candidate.hasColorMatrix(GAIN_LAYER)) {

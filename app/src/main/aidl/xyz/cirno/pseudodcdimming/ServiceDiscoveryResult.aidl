@@ -7,4 +7,5 @@ import xyz.cirno.pseudodcdimming.IBacklightOverrideService;
 parcelable ServiceDiscoveryResult {
     int version;
     IBinder service;
+    boolean remoteConfig;
 }
