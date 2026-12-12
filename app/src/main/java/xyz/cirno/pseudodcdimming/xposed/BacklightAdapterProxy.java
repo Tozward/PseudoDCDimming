@@ -21,10 +21,11 @@ final class BacklightAdapterProxy {
     private final Field committedState;
     private final PanelBacklight panelBacklight = new PanelBacklight();
     private final AtomicReference<HdrContent> content;
+    final NativeSdrPolicy nativeSdr;
 
     BacklightAdapterProxy(Object adapter, Object displayDevice, IBinder token, long physicalId,
                           Method setBacklightMethod, Field requestedState, Field committedState,
-                          boolean hdrObservationAvailable) {
+                          boolean hdrObservationAvailable, NativeSdrPolicy nativeSdr) {
         this.adapter = adapter;
         this.displayDevice = displayDevice;
         this.token = token;
@@ -33,6 +34,7 @@ final class BacklightAdapterProxy {
         this.requestedState = requestedState;
         this.committedState = committedState;
         content = new AtomicReference<>(HdrContent.initial(hdrObservationAvailable));
+        this.nativeSdr = nativeSdr;
     }
 
     boolean isAdapter(Object candidate) {

@@ -29,6 +29,7 @@ public class XposedInit extends XposedModule {
     private static final String DMS_HDR_LISTENER = "com.android.server.display.DisplayManagerService$HdrListener";
     private final ThreadLocal<BacklightSubmission<IBinder>> backlightSubmission = new ThreadLocal<>();
     private volatile boolean observesBacklightSubmission;
+    private final NativeSdrPolicy.Privacy privacy = new NativeSdrPolicy.Privacy();
 
     @Override
     public void onSystemServerStarting(SystemServerStartingParam param) {
@@ -77,8 +78,7 @@ public class XposedInit extends XposedModule {
                 return;
             }
         }
-        // Input matrix copying has been verified on OS4.0 only.
-        var service = new BacklightOverrideService(loader, displayGate, preference, "OS4.0".equals(version));
+        var service = new BacklightOverrideService(displayGate, preference);
         if (displayGate != null) {
             try {
                 displayGate.observe(this, service);
@@ -87,8 +87,8 @@ public class XposedInit extends XposedModule {
                 return;
             }
         }
-        boolean separateDozeBrightness = displayGate != null && hookDozeBrightness(loader, service);
         if (displayGate != null) {
+            hookDozeBrightness(loader, service);
             try {
                 service.setCalibrationBrightness(new Os4CalibrationBrightness(this, loader, controllerClass, service));
             } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
@@ -104,17 +104,48 @@ public class XposedInit extends XposedModule {
             observesHdr = observesHbm || observesDms;
             if (observesHdr) hookHdrRegistration(loader, service, observesHbm, observesDms);
         }
+        var nativeSdrSupport = observesHdr && hyperOs4 && hookTarget.getParameterCount() == 5
+                ? nativeSdrSupport(loader, systemProperties, localDisplayAdapter, backlightAdapter) : null;
         hookDisplayDevice(loader, localDisplayAdapter, localDisplayDevice, hookTarget, service,
-                observesHdr || !hyperOs4);
-        hookPowerMode(surfaceControlProxy, separateDozeBrightness, service);
+                observesHdr || !hyperOs4, nativeSdrSupport);
+        hookPowerMode(surfaceControlProxy, service);
         if (hyperOs4) observeBacklightProxy(surfaceControlProxy, hookTarget.getParameterCount() == 5);
         hookBacklight(hookTarget, service);
         hookServiceDiscovery(loader, service);
     }
 
+    private Field nativeSdrSupport(ClassLoader loader, Class<?> properties, Class<?> displayAdapter,
+                                   Class<?> backlightAdapter) {
+        try {
+            var get = Reflect.method(properties, "get", String.class);
+            if (!"OS4.0.2.0.XNBCNXM".equals(get.invoke(null, "ro.build.version.incremental"))
+                    || !"shennong".equals(get.invoke(null, "ro.product.device"))
+                    || Reflect.field(displayAdapter, "mDisableSdrBrightness").getBoolean(null)) return null;
+            var useSurfaceControl = Reflect.field(backlightAdapter, "mUseSurfaceControlBrightness");
+            var surfaceControl = Reflect.type(loader, "android.view.SurfaceControl");
+            observePrivacyRatio(surfaceControl, "setPrivacyBoostRatio", false);
+            observePrivacyRatio(surfaceControl, "setPrivacyBoostTargetRatio", true);
+            return useSurfaceControl;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            log(Log.WARN, TAG, "Native SDR trial requirements could not be verified", e);
+            return null;
+        }
+    }
+
+    private void observePrivacyRatio(Class<?> surfaceControl, String method, boolean target)
+            throws NoSuchMethodException {
+        install(Reflect.method(surfaceControl, method, float.class), chain -> {
+            var result = chain.proceed();
+            boolean neutral = (float) chain.getArg(0) == 1.0f;
+            if (target) privacy.targetNeutral = neutral;
+            else privacy.currentNeutral = neutral;
+            return result;
+        });
+    }
+
     private void hookDisplayDevice(ClassLoader loader, Class<?> localDisplayAdapter, Class<?> localDisplayDevice,
                                    Method backlightMethod, BacklightOverrideService service,
-                                   boolean allowInitiallyMatchedSdr)
+                                   boolean allowInitiallyMatchedSdr, Field nativeSdrSupport)
             throws ReflectiveOperationException {
         var deviceAdapter = Reflect.field(localDisplayDevice, "mBacklightAdapter");
         var requestedState = Reflect.field(localDisplayDevice, "mState");
@@ -136,30 +167,25 @@ public class XposedInit extends XposedModule {
             if (adapter != null && config != null) {
                 service.attachDisplay(new BacklightAdapterProxy(adapter, device, token,
                         (long) chain.getArg(2), backlightMethod, requestedState, committedState,
-                        allowInitiallyMatchedSdr),
+                        allowInitiallyMatchedSdr, nativeSdrSupport != null && nativeSdrSupport.getBoolean(adapter)
+                                ? new NativeSdrPolicy(privacy) : null),
                         new DisplayDeviceConfigProxy(config));
             }
             return result;
         });
     }
 
-    private void hookPowerMode(Class<?> surfaceControlProxy, boolean separateDozeBrightness,
-                               BacklightOverrideService service) throws NoSuchMethodException {
+    private void hookPowerMode(Class<?> surfaceControlProxy, BacklightOverrideService service) throws NoSuchMethodException {
         install(Reflect.method(surfaceControlProxy, "setDisplayPowerMode", IBinder.class, int.class), chain -> {
             int mode = (int) chain.getArg(1);
             long power = service.beginPowerModeChange((IBinder) chain.getArg(0), mode);
             if (power < 0) return chain.proceed();
-            boolean applied = false;
             if (BuildConfig.DISPLAY_TRACE) Trace.beginSection("PDC/power");
             try {
-                Object result = chain.proceed();
-                applied = true;
-                return result;
+                return chain.proceed();
             } finally {
                 if (BuildConfig.DISPLAY_TRACE) Trace.endSection();
-                service.endPowerModeChange(power, applied && (DimmingPolicy.clearGainAfterPowerMode(
-                        mode, separateDozeBrightness)
-                        || (!separateDozeBrightness && mode == DimmingPolicy.POWER_MODE_NORMAL)));
+                service.endPowerModeChange();
             }
         });
     }
@@ -307,29 +333,7 @@ public class XposedInit extends XposedModule {
         boolean vendorArgument = hasVendorArgument && (boolean) chain.getArg(4);
         var update = service.calculate(adapter, calibration, content, (float) chain.getArg(0), (float) chain.getArg(1),
                 (float) chain.getArg(2), (float) chain.getArg(3), vendorArgument);
-        BacklightOverrideService.GainWrite earlyGain = null;
         boolean needsRetry = false;
-        if (update.gain < 1.0f) {
-            var previous = service.previousBrightness(power);
-            boolean gainBeforeBacklight = DimmingPolicy.lowerGainBeforeBrightness(previous,
-                    update.overrideRequest, service.appliedGain(), update.transformGain());
-            if (gainBeforeBacklight) {
-                earlyGain = service.lowerGain(adapter, sequence, power, calibration, content, update, replay);
-                needsRetry = earlyGain == null;
-            } else {
-                needsRetry = !service.canPrepareBacklight(adapter, sequence, power, calibration, content, update, replay);
-            }
-            if (needsRetry) {
-                update = BacklightOverrideState.unchanged(update.request, update.effectivePreference, false);
-            }
-        }
-        if (replay != null && (needsRetry || !service.allowReplay(replay))) {
-            if (earlyGain != null && content == adapter.content()) {
-                service.restoreDimmingGain(adapter, sequence, power, replay, earlyGain);
-            }
-            service.reconcile(replay, power);
-            return null;
-        }
         Object[] args = null;
         if (update.overrideRequest != update.request) {
             var brightness = update.overrideRequest;
@@ -356,9 +360,6 @@ public class XposedInit extends XposedModule {
                     ? !service.canSubmitOverride(adapter, calibration, update, content, sequence, power, replay)
                     : replay != null && !service.canSubmitNativeReplay(replay, update, content);
             if (obsolete) {
-                if (earlyGain != null && content == adapter.content()) {
-                    service.restoreDimmingGain(adapter, sequence, power, replay, earlyGain);
-                }
                 if (replay != null) {
                     service.reconcile(replay, power);
                     return null;
@@ -374,8 +375,9 @@ public class XposedInit extends XposedModule {
                 if (BuildConfig.DISPLAY_TRACE) Trace.endSection();
             }
         } catch (Throwable failure) {
+            if (args != null && adapter.nativeSdr != null) adapter.nativeSdr.reject();
             if (replay == null) {
-                service.systemCallFailed(adapter, sequence, power);
+                service.systemCallFailed(adapter, sequence, power, args == null ? null : update.request);
             } else {
                 service.reconcileAfterBacklight(replay, power);
             }
@@ -388,7 +390,7 @@ public class XposedInit extends XposedModule {
         return result;
     }
 
-    private boolean hookDozeBrightness(ClassLoader loader, BacklightOverrideService service) {
+    private void hookDozeBrightness(ClassLoader loader, BacklightOverrideService service) {
         try {
             var featureService = Reflect.type(loader, "com.android.server.display.DisplayFeatureManagerService");
             var wrapper = Reflect.field(featureService, "mWrapper");
@@ -400,10 +402,8 @@ public class XposedInit extends XposedModule {
                 }
                 return result;
             });
-            return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             Log.w(TAG, "Separate AOD brightness method is unavailable", e);
-            return false;
         }
     }
 

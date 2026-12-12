@@ -15,13 +15,19 @@ public final class BacklightOverrideState {
 
     BacklightOverrideState(BacklightRequest request, BacklightRequest overrideRequest, float gain,
                            BacklightOverridePreferenceLocal effectivePreference, boolean dimmingAllowed) {
+        this(request, overrideRequest, gain, effectivePreference, dimmingAllowed,
+                gain < 1.0f && effectivePreference.duplicateApplicationWorkaround ? (float) Math.sqrt(gain) : gain);
+    }
+
+    BacklightOverrideState(BacklightRequest request, BacklightRequest overrideRequest, float gain,
+                           BacklightOverridePreferenceLocal effectivePreference, boolean dimmingAllowed,
+                           float transformGain) {
         this.request = request;
         this.overrideRequest = overrideRequest;
         this.gain = gain;
         this.effectivePreference = effectivePreference;
         this.dimmingAllowed = dimmingAllowed;
-        transformGain = gain < 1.0f && effectivePreference.duplicateApplicationWorkaround
-                ? (float) Math.sqrt(gain) : gain;
+        this.transformGain = transformGain;
     }
 
     static BacklightOverrideState unchanged(BacklightRequest request,
