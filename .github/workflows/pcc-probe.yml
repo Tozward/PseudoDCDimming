@@ -1,0 +1,36 @@
+name: Display PCC probe
+on:
+  push:
+    branches: [diagnostic/os4-pcc]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build Android ARM64 probe
+        shell: bash
+        run: |
+          if [[ ! -f /usr/include/libdrm/drm_mode.h ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libdrm-dev
+          fi
+          shopt -s nullglob
+          compilers=("$ANDROID_HOME"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang)
+          if (( ${#compilers[@]} == 0 )); then
+            echo "Android NDK clang is unavailable" >&2
+            exit 1
+          fi
+          mkdir probe
+          "${compilers[0]}" -O2 -Wall -Wextra -Werror -I/usr/include/libdrm \
+            diagnostics/pcc-read.c -o probe/pcc-read
+          file probe/pcc-read
+          sha256sum probe/pcc-read
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: os4-pcc-arm64
+          path: probe/pcc-read
+          if-no-files-found: error

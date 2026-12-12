@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - '**'
+      - '!diagnostic/os4-pcc'
   workflow_dispatch:
     inputs:
       display_trace:
