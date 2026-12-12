@@ -31,7 +31,7 @@ final class NativeSdrPolicy {
                       BacklightSubmission.Result submission) {
         if (neutralPrivacy() && submission == BacklightSubmission.Result.ACCEPTED_BY_PROXY && content.confirmedSdr()
                 && eligiblePreference(pref) && DimmingPolicy.isMatchedSdr(request)
-                && request.backlightLevel >= TEST_FLOOR) {
+                && request.backlightLevel >= pref.minimumOverrideBacklightLevel) {
             status.compareAndSet(Status.WAITING, Status.ARMED);
         }
     }
@@ -47,7 +47,7 @@ final class NativeSdrPolicy {
     BacklightOverrideState adjust(BacklightRequest request, BacklightOverridePreferenceLocal pref,
                                   HdrContent content, boolean ready) {
         if (!ready || !permits(content) || !eligiblePreference(pref) || !DimmingPolicy.isMatchedSdr(request)
-                || request.backlightLevel >= TEST_FLOOR) {
+                || request.backlightLevel >= pref.minimumOverrideBacklightLevel) {
             return BacklightOverrideState.unchanged(request, pref, false);
         }
         float ratio = request.sdrBacklightNits / pref.minimumOverrideBacklightNits;
@@ -60,7 +60,8 @@ final class NativeSdrPolicy {
     }
 
     private static boolean eligiblePreference(BacklightOverridePreferenceLocal pref) {
-        return pref.enabled && !pref.duplicateApplicationWorkaround && pref.minimumOverrideBacklightLevel == TEST_FLOOR
+        return pref.enabled && !pref.duplicateApplicationWorkaround
+                && Math.abs(pref.minimumOverrideBacklightLevel - TEST_FLOOR) <= Math.ulp(TEST_FLOOR)
                 && Float.isFinite(pref.minimumOverrideBacklightNits) && pref.minimumOverrideBacklightNits > 0.0f;
     }
 }

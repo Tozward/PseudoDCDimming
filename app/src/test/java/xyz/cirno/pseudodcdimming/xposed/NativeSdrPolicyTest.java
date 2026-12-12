@@ -62,6 +62,16 @@ public class NativeSdrPolicyTest {
         assertSame(BELOW, policy.adjust(BELOW, PREF, SDR, true).overrideRequest);
     }
 
+    @Test
+    public void acceptsTheAdjacentFloatRepresentationOfNinePointOnePercent() {
+        privacy.currentNeutral = privacy.targetNeutral = true;
+        float level = 9.1f / 100.0f;
+        var floor = new BacklightOverridePreferenceLocal(true, level, 91.95f, false);
+        var atFloor = new BacklightRequest(level, 91.95f, level, 91.95f);
+        policy.observeStock(atFloor, floor, SDR, BacklightSubmission.Result.ACCEPTED_BY_PROXY);
+        assertEquals(level, policy.adjust(BELOW, floor, SDR, true).overrideRequest.backlightLevel, 0f);
+    }
+
     private void arm() {
         privacy.currentNeutral = privacy.targetNeutral = true;
         policy.observeStock(AT_FLOOR, PREF, SDR, BacklightSubmission.Result.ACCEPTED_BY_PROXY);
