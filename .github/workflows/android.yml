@@ -60,6 +60,10 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-37.1"
           fi
 
+      - name: Test display evidence checks
+        if: ${{ !inputs.validated_run_id || !inputs.sign_compatibility_apk }}
+        run: python3 -B -m unittest discover -s tools/tests
+
       - name: Build and verify
         if: ${{ !inputs.validated_run_id || !inputs.sign_compatibility_apk }}
         env:
