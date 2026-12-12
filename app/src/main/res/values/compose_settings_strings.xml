@@ -26,5 +26,5 @@
     <string name="hardware_dim_probe_title">Hardware color layer test</string>
     <string name="hardware_dim_probe_summary">Compare white and near-black at fixed backlight</string>
     <string name="hardware_dim_probe_controls">Layer opacity · Initial DBV %1$d</string>
-    <string name="hardware_dim_probe_percent">%1$d%%</string>
+    <string name="hardware_dim_probe_percent" translatable="false">%1$d%%</string>
 </resources>
