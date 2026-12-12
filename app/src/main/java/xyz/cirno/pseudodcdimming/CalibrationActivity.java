@@ -2,6 +2,7 @@ package xyz.cirno.pseudodcdimming;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -36,6 +37,7 @@ public final class CalibrationActivity extends Activity {
     public static final String EXTRA_REQUESTED_HAL = "xyz.cirno.pseudodcdimming.calibration.requested_hal";
     public static final String EXTRA_APPROXIMATE = "xyz.cirno.pseudodcdimming.calibration.approximate";
 
+    private static final String EXTRA_HARDWARE_DIM_PROBE = "hardware_dim_probe";
     private static final String TAG = "CalibrationActivity";
     private static final long SETTLE_DELAY_MS = 100;
     private static final long SAMPLE_INTERVAL_MS = 100;
@@ -49,9 +51,10 @@ public final class CalibrationActivity extends Activity {
     private TestSession session;
     private int exitNotice;
 
-    public static Intent createIntent(Context context, float targetHalBrightness) {
+    public static Intent createIntent(Context context, float targetHalBrightness, boolean hardwareDimProbe) {
         return new Intent(context, CalibrationActivity.class)
-                .putExtra(EXTRA_TARGET_HAL, targetHalBrightness);
+                .putExtra(EXTRA_TARGET_HAL, targetHalBrightness)
+                .putExtra(EXTRA_HARDWARE_DIM_PROBE, hardwareDimProbe);
     }
 
     @Override
@@ -118,7 +121,7 @@ public final class CalibrationActivity extends Activity {
             return;
         }
         setResult(RESULT_CANCELED);
-        var test = new TestSession(requestedHal);
+        var test = new TestSession(requestedHal, getIntent().getBooleanExtra(EXTRA_HARDWARE_DIM_PROBE, false));
         session = test;
         try {
             prepareWindow(test);
@@ -193,13 +196,18 @@ public final class CalibrationActivity extends Activity {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         window.setAttributes(attributes);
         hideSystemBars();
-        var white = new View(this);
-        white.setBackgroundColor(Color.WHITE);
-        if (ValueAnimator.areAnimatorsEnabled()) {
-            white.setAlpha(0.0f);
-            test.reveal = white.animate().alpha(1.0f).setDuration(WHITE_ENTER_MS);
+        View pattern;
+        if (test.hardwareDimProbe) {
+            pattern = HardwareDimProbe.pattern(this);
+        } else {
+            pattern = new View(this);
+            pattern.setBackgroundColor(Color.WHITE);
         }
-        setContentView(white);
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            pattern.setAlpha(0.0f);
+            test.reveal = pattern.animate().alpha(1.0f).setDuration(WHITE_ENTER_MS);
+        }
+        setContentView(pattern);
         if (test.reveal != null) test.reveal.start();
     }
 
@@ -222,7 +230,11 @@ public final class CalibrationActivity extends Activity {
     }
 
     private void hideSystemBars() {
-        var insetsController = getWindow().getInsetsController();
+        hideSystemBars(getWindow());
+    }
+
+    private static void hideSystemBars(Window window) {
+        var insetsController = window.getInsetsController();
         if (insetsController == null) return;
         insetsController.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         insetsController.hide(WindowInsets.Type.systemBars());
@@ -267,6 +279,15 @@ public final class CalibrationActivity extends Activity {
     private void complete(TestSession test, CalibrationReading reading, boolean approximate) {
         stopSampling();
         hideSystemBars();
+        if (test.hardwareDimProbe) {
+            if (reading.driverLevel < 0) {
+                fail(R.string.calibration_test_hal_unstable);
+                return;
+            }
+            test.dimControls = HardwareDimProbe.controls(this, reading.driverLevel, this::finish);
+            test.dimControls.show();
+            hideSystemBars(test.dimControls.getWindow());
+        }
         setResult(RESULT_OK, new Intent()
                 .putExtra(EXTRA_REQUESTED_HAL, test.requestedHal)
                 .putExtra(EXTRA_APPROXIMATE, approximate)
@@ -309,6 +330,7 @@ public final class CalibrationActivity extends Activity {
         if (test.reveal != null) test.reveal.cancel();
 
         try {
+            if (test.dimControls != null) test.dimControls.dismiss();
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not restore the calibration window", e);
@@ -322,11 +344,14 @@ public final class CalibrationActivity extends Activity {
         private final float requestedHal;
         private final CalibrationController controller;
         private ViewPropertyAnimator reveal;
+        private Dialog dimControls;
+        private final boolean hardwareDimProbe;
         private volatile boolean released;
         private IBacklightOverrideService service;
 
-        private TestSession(float requestedHal) {
+        private TestSession(float requestedHal, boolean hardwareDimProbe) {
             this.requestedHal = requestedHal;
+            this.hardwareDimProbe = hardwareDimProbe;
             controller = new CalibrationController(requestedHal);
         }
 

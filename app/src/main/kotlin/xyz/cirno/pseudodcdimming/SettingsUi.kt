@@ -126,7 +126,7 @@ class SettingsUi(private val activity: SettingsActivity) {
     }
 }
 
-private enum class Editor { Percentage, Test }
+private enum class Editor { Percentage, Test, HardwareDimProbe }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -164,6 +164,9 @@ private fun SettingsPage(activity: SettingsActivity, state: SettingsActivity.Scr
                         stringResource(if (state.supportsCalibration()) R.string.white_screen_test_summary
                             else R.string.white_screen_test_unavailable),
                         enabled = state.supportsCalibration(), action = { editor = Editor.Test })
+                    SettingRow(miuix, stringResource(R.string.hardware_dim_probe_title),
+                        stringResource(R.string.hardware_dim_probe_summary),
+                        enabled = state.supportsCalibration(), action = { editor = Editor.HardwareDimProbe })
                     state.lastTest()?.let {
                         SettingRow(miuix, stringResource(R.string.last_measurement), describeTest(it))
                     }
@@ -370,7 +373,11 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val saving = editor == Editor.Percentage
-    val title = stringResource(if (saving) R.string.minimum_brightness_title else R.string.white_screen_test)
+    val title = stringResource(when (editor) {
+        Editor.Percentage -> R.string.minimum_brightness_title
+        Editor.Test -> R.string.white_screen_test
+        Editor.HardwareDimProbe -> R.string.hardware_dim_probe_title
+    })
     val target = percentInput.replace(',', '.').toFloatOrNull()?.takeIf { it in 0f..100f }?.div(100f)
     val canConfirm = target != null && if (saving) state.editable() else state.supportsCalibration() && target > 0f
 
@@ -407,7 +414,7 @@ private fun BrightnessDialog(activity: SettingsActivity, state: SettingsActivity
                     }
                 }
             } else {
-                activity.testPercentage(target)
+                activity.testPercentage(target, editor == Editor.HardwareDimProbe)
             }
         }
     }

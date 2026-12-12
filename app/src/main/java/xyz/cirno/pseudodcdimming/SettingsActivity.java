@@ -399,9 +399,9 @@ public final class SettingsActivity extends ComponentActivity {
         });
     }
 
-    public void testPercentage(float level) {
+    public void testPercentage(float level, boolean hardwareDimProbe) {
         if (activeSession != null && !refreshing && displayed.supportsCalibration()) {
-            calibrationLauncher.launch(CalibrationActivity.createIntent(this, level));
+            calibrationLauncher.launch(CalibrationActivity.createIntent(this, level, hardwareDimProbe));
         }
     }
 

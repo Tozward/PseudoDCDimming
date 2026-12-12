@@ -23,4 +23,7 @@
     <string name="submission_pending">提交待确认</string>
     <string name="brightness_precision_hint">最多四位小数</string>
     <string name="gain_at_or_above_floor">%1$s · 已达下限，跟随系统</string>
+    <string name="hardware_dim_probe_title">硬件色层测试</string>
+    <string name="hardware_dim_probe_summary">同一背光档位对照白色和近黑灰阶</string>
+    <string name="hardware_dim_probe_controls">色层不透明度 · 初始DBV %1$d</string>
 </resources>

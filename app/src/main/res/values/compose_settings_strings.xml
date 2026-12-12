@@ -23,4 +23,8 @@
     <string name="submission_pending">Submission unconfirmed</string>
     <string name="brightness_precision_hint">Up to 4 decimal places</string>
     <string name="gain_at_or_above_floor">%1$s · At or above floor, following system</string>
+    <string name="hardware_dim_probe_title">Hardware color layer test</string>
+    <string name="hardware_dim_probe_summary">Compare white and near-black at fixed backlight</string>
+    <string name="hardware_dim_probe_controls">Layer opacity · Initial DBV %1$d</string>
+    <string name="hardware_dim_probe_percent">%1$d%%</string>
 </resources>
