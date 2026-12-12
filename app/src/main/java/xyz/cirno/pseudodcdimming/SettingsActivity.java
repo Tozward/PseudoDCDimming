@@ -33,6 +33,11 @@ public final class SettingsActivity extends ComponentActivity {
                 var reading = new CalibrationReading();
                 reading.halBrightness = data.getFloatExtra(CalibrationActivity.EXTRA_MEASURED_HAL, Float.NaN);
                 reading.nits = data.getFloatExtra(CalibrationActivity.EXTRA_MEASURED_NITS, Float.NaN);
+                reading.totalHalBrightness = data.getFloatExtra(CalibrationActivity.EXTRA_MEASURED_TOTAL_HAL, Float.NaN);
+                reading.totalNits = data.getFloatExtra(CalibrationActivity.EXTRA_MEASURED_TOTAL_NITS, Float.NaN);
+                reading.matrixGain = data.getFloatExtra(CalibrationActivity.EXTRA_MEASURED_MATRIX_GAIN, Float.NaN);
+                reading.submissionComplete = data.getBooleanExtra(
+                        CalibrationActivity.EXTRA_MEASURED_SUBMISSION_COMPLETE, false);
                 reading.driverLevel = data.getIntExtra(CalibrationActivity.EXTRA_MEASURED_DBV, -1);
                 reading.driverMaximum = data.getIntExtra(CalibrationActivity.EXTRA_MEASURED_DBV_MAX, -1);
                 reading.available = isBrightnessLevel(reading.halBrightness)
@@ -55,7 +60,8 @@ public final class SettingsActivity extends ComponentActivity {
     private boolean saving;
     private int resumeCount;
 
-    public record Status(BacklightRequest requested, BacklightRequest actual, float gain) {}
+    public record Status(BacklightRequest requested, BacklightRequest submitted, float gain, float matrixGain,
+                         boolean submissionComplete, boolean confirmedByProxy) {}
 
     public record TestResult(CalibrationReading reading, float requested, boolean approximate) {}
 
@@ -93,9 +99,10 @@ public final class SettingsActivity extends ComponentActivity {
         }
 
         @Override
-        public void onBacklightUpdated(BacklightRequest request, BacklightRequest override, float gain) {
+        public void onBacklightUpdated(BacklightRequest request, BacklightRequest submitted, float gain,
+                                       float matrixGain, boolean submissionComplete, boolean confirmedByProxy) {
             if (disconnected) return;
-            latest = new Status(request, override, gain);
+            latest = new Status(request, submitted, gain, matrixGain, submissionComplete, confirmedByProxy);
             if (activeSession == session && session.subscription == this) updateTimer.request();
         }
 
@@ -185,17 +192,18 @@ public final class SettingsActivity extends ComponentActivity {
 
         SharedPreferences config = null;
         BacklightOverridePreference desired = live;
+        var commits = application().preferenceCommits;
         try {
             var candidate = application().getRemoteConfig();
             if (candidate != null) {
                 // Import legacy preferences through the running service before the first restart.
-                if (live != null && !discovery.remoteConfig()
-                        && candidate.getAll().isEmpty() && !writeConfig(candidate, live)) {
+                if (live != null && !discovery.remoteConfig() && !commits.isUnconfirmed(candidate)
+                        && candidate.getAll().isEmpty() && !storeConfig(candidate, live, live)) {
                     Log.w(TAG, "Could not import the live legacy settings");
-                } else {
-                    desired = readConfig(candidate, live);
-                    config = candidate;
                 }
+                var defaults = live;
+                desired = commits.read(candidate, () -> readConfig(candidate, defaults));
+                config = candidate;
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not open or import the remote settings", e);
@@ -209,6 +217,8 @@ public final class SettingsActivity extends ComponentActivity {
             settings = new PreferencesState(desired, live, R.string.not_loaded_title, R.string.not_loaded_message);
         } else if (config == null) {
             settings = new PreferencesState(desired, live, R.string.no_prefs_title, R.string.no_prefs_message);
+        } else if (commits.isUnconfirmed(config)) {
+            settings = unconfirmedSettings(desired, live);
         } else if (!samePreference(desired, live)) {
             settings = pendingSettings(desired, live);
         } else {
@@ -248,6 +258,23 @@ public final class SettingsActivity extends ComponentActivity {
                 .commit();
     }
 
+    private boolean storeConfig(SharedPreferences config, BacklightOverridePreference previous,
+                                BacklightOverridePreference proposed) {
+        try {
+            return application().preferenceCommits.commit(config, previous, proposed,
+                    value -> writeConfig(config, value));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not save the remote settings", e);
+            return false;
+        }
+    }
+
+    private static PreferencesState unconfirmedSettings(BacklightOverridePreference confirmed,
+                                                        BacklightOverridePreference live) {
+        return new PreferencesState(confirmed, live, R.string.prefs_save_unconfirmed_title,
+                R.string.prefs_save_unconfirmed_message);
+    }
+
     private static PreferencesState pendingSettings(BacklightOverridePreference saved, BacklightOverridePreference live) {
         return new PreferencesState(saved, live, R.string.prefs_saved_pending_title,
                 R.string.prefs_saved_pending_message);
@@ -277,6 +304,7 @@ public final class SettingsActivity extends ComponentActivity {
         }
         saving = true;
         render();
+        long refreshVersion = session.refreshVersion;
         application().runDisplayTask(() -> {
             // Finish accepted writes before the queued pause cleanup or next session's read.
             var next = savePreference(session.connection, edit);
@@ -286,8 +314,13 @@ public final class SettingsActivity extends ComponentActivity {
                     if (completed != null) completed.accept(SaveResult.INACTIVE);
                     return;
                 }
-                displayed = next;
                 saving = false;
+                if (!isCurrentRefresh(session, refreshVersion)) {
+                    render();
+                    if (completed != null) completed.accept(SaveResult.INACTIVE);
+                    return;
+                }
+                displayed = next;
                 render();
                 if (completed != null) {
                     completed.accept(next.settings().errorTitle() == 0 ? SaveResult.APPLIED : SaveResult.FAILED);
@@ -306,14 +339,8 @@ public final class SettingsActivity extends ComponentActivity {
         next.duplicateApplicationWorkaround = desired.duplicateApplicationWorkaround;
         edit.accept(next);
 
-        boolean saved = false;
-        try {
-            saved = writeConfig(current.config(), next);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Could not save the remote settings", e);
-        }
         PreferencesState settings;
-        if (saved) {
+        if (storeConfig(current.config(), desired, next)) {
             try {
                 current.service().putPreference(next);
                 settings = new PreferencesState(next, next, 0, 0);
@@ -322,8 +349,7 @@ public final class SettingsActivity extends ComponentActivity {
                 settings = pendingSettings(next, null);
             }
         } else {
-            settings = new PreferencesState(desired, previous.live(),
-                    R.string.no_prefs_title, R.string.no_prefs_message);
+            settings = unconfirmedSettings(desired, previous.live());
         }
         return new Connection(current.service(), current.config(), current.supportsCalibration(), settings);
     }

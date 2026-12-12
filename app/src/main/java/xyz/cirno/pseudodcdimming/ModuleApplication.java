@@ -19,6 +19,8 @@ public final class ModuleApplication extends Application {
     private static final String CONFIG_GROUP = "config";
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<Runnable> serviceListeners = new ArrayList<>();
+    final RemotePreferenceCommitGuard<BacklightOverridePreference> preferenceCommits =
+            new RemotePreferenceCommitGuard<>(); // Display worker only.
     private final ExecutorService displayWorker = new ThreadPoolExecutor(
             0, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
             task -> new Thread(task, "PseudoDcClient"));

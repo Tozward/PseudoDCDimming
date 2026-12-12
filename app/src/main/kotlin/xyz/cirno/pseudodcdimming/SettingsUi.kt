@@ -217,17 +217,22 @@ private fun DisplayStatus(miuix: Boolean, status: State<SettingsActivity.Status?
                           enabledFloor: Float?) {
     val measured = status.value ?: return
     val requested = measured.requested()
-    val actual = measured.actual()
+    val submitted = measured.submitted()
     val gain = decimal(measured.gain(), 5)
     val usesSystemBrightness = enabledFloor != null && requested != null
-            && requested.backlightLevel >= enabledFloor && actual != null
-            && actual.backlightLevel == requested.backlightLevel && measured.gain() == 1.0f
+            && requested.backlightLevel >= enabledFloor && submitted != null && measured.submissionComplete()
+            && submitted.backlightLevel == requested.backlightLevel && measured.gain() == 1.0f
     val gainSummary = if (usesSystemBrightness) stringResource(R.string.gain_at_or_above_floor, gain) else gain
     SectionLabel(miuix, stringResource(R.string.status_header))
     Group(miuix) {
         SettingRow(miuix, stringResource(R.string.target_brightness_title), describeRequest(requested))
-        SettingRow(miuix, stringResource(R.string.hal_brightness_title), describeRequest(actual))
+        SettingRow(miuix, stringResource(R.string.hal_brightness_title), describeRequest(submitted))
+        SettingRow(miuix, stringResource(R.string.sdr_white_point),
+            describeChannel(submitted?.sdrBacklightLevel ?: Float.NaN, submitted?.sdrBacklightNits ?: Float.NaN))
         SettingRow(miuix, stringResource(R.string.gain_title), gainSummary)
+        SettingRow(miuix, stringResource(R.string.matrix_gain_title),
+            stringResource(R.string.matrix_submission, decimal(measured.matrixGain(), 5),
+                submissionStatus(measured.submissionComplete(), measured.confirmedByProxy())))
     }
 }
 
@@ -489,9 +494,21 @@ private fun decimal(value: Double, digits: Int): String =
 
 @Composable
 private fun describeRequest(request: BacklightRequest?): String =
-    if (request != null && request.backlightLevel >= 0f) {
-        "${percentage(request.backlightLevel)}% · ${decimal(request.backlightNits, 2)} cd/m²"
+    if (request != null) describeChannel(request.backlightLevel, request.backlightNits) else "—"
+
+@Composable
+private fun describeChannel(level: Float, nits: Float): String =
+    if (level >= 0f && nits >= 0f) {
+        stringResource(R.string.brightness_channel_format, percentage(level), decimal(nits, 2))
     } else "—"
+
+@Composable
+private fun submissionStatus(complete: Boolean, proxyAccepted: Boolean): String =
+    stringResource(when {
+        proxyAccepted -> R.string.submission_proxy_accepted
+        complete -> R.string.submission_returned
+        else -> R.string.submission_pending
+    })
 
 @Composable
 private fun describeTest(result: SettingsActivity.TestResult): String {
@@ -508,6 +525,8 @@ private fun describeReading(reading: CalibrationReading): String {
         stringResource(R.string.reading_unavailable)
     } else if (reading.driverMaximum > 0) "${reading.driverLevel}/${reading.driverMaximum}"
         else reading.driverLevel.toString()
-    return stringResource(R.string.calibration_readout, percentage(reading.halBrightness),
-        decimal(reading.nits, 2), driver)
+    return stringResource(R.string.calibration_readout,
+        describeChannel(reading.totalHalBrightness, reading.totalNits),
+        describeChannel(reading.halBrightness, reading.nits), driver,
+        decimal(reading.matrixGain, 5), submissionStatus(reading.submissionComplete, reading.confirmedByProxy))
 }

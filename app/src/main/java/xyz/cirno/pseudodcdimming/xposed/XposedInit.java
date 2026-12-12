@@ -23,6 +23,10 @@ import xyz.cirno.pseudodcdimming.ServiceDiscoveryResult;
 public class XposedInit extends XposedModule {
     private static final String TAG = "PseudoDcBacklight.Xposed";
     private static final String DISPLAY_ADAPTER = "com.android.server.display.LocalDisplayAdapter";
+    private static final String HBM_HDR_LISTENER = "com.android.server.display.HighBrightnessModeController$HdrListener";
+    private static final String DMS_HDR_LISTENER = "com.android.server.display.DisplayManagerService$HdrListener";
+    private final ThreadLocal<BacklightSubmission<IBinder>> backlightSubmission = new ThreadLocal<>();
+    private volatile boolean observesBacklightSubmission;
 
     @Override
     public void onSystemServerStarting(SystemServerStartingParam param) {
@@ -91,15 +95,24 @@ public class XposedInit extends XposedModule {
             hookCommittedOn(loader, service);
             hookEarlyScreenExit(loader, service);
         }
-        if (hyperOs4 || Build.VERSION.SDK_INT >= 33) hookHdrLayers(loader, service);
-        hookDisplayDevice(loader, localDisplayAdapter, localDisplayDevice, hookTarget, service);
+        boolean observesHdr = false;
+        if (hyperOs4 || Build.VERSION.SDK_INT >= 33) {
+            boolean observesHbm = hookHdrLayers(loader, service, HBM_HDR_LISTENER, HdrContent.Source.HBM);
+            boolean observesDms = hookHdrLayers(loader, service, DMS_HDR_LISTENER, HdrContent.Source.DISPLAY);
+            observesHdr = observesHbm || observesDms;
+            if (observesHdr) hookHdrRegistration(loader, service, observesHbm, observesDms);
+        }
+        hookDisplayDevice(loader, localDisplayAdapter, localDisplayDevice, hookTarget, service,
+                observesHdr || !hyperOs4);
         hookPowerMode(surfaceControlProxy, separateDozeBrightness, service);
+        if (hyperOs4) observeBacklightProxy(surfaceControlProxy, hookTarget.getParameterCount() == 5);
         hookBacklight(hookTarget, service);
         hookServiceDiscovery(loader, service);
     }
 
     private void hookDisplayDevice(ClassLoader loader, Class<?> localDisplayAdapter, Class<?> localDisplayDevice,
-                                   Method backlightMethod, BacklightOverrideService service)
+                                   Method backlightMethod, BacklightOverrideService service,
+                                   boolean allowInitiallyMatchedSdr)
             throws ReflectiveOperationException {
         var deviceAdapter = Reflect.field(localDisplayDevice, "mBacklightAdapter");
         var requestedState = Reflect.field(localDisplayDevice, "mState");
@@ -120,7 +133,8 @@ public class XposedInit extends XposedModule {
             var config = getConfig.invoke(device);
             if (adapter != null && config != null) {
                 service.attachDisplay(new BacklightAdapterProxy(adapter, device, token,
-                        (long) chain.getArg(2), backlightMethod, requestedState, committedState),
+                        (long) chain.getArg(2), backlightMethod, requestedState, committedState,
+                        allowInitiallyMatchedSdr),
                         new DisplayDeviceConfigProxy(config));
             }
             return result;
@@ -131,8 +145,7 @@ public class XposedInit extends XposedModule {
                                BacklightOverrideService service) throws NoSuchMethodException {
         install(Reflect.method(surfaceControlProxy, "setDisplayPowerMode", IBinder.class, int.class), chain -> {
             int mode = (int) chain.getArg(1);
-            long power = service.beginPowerModeChange((IBinder) chain.getArg(0),
-                    mode == DimmingPolicy.POWER_MODE_NORMAL);
+            long power = service.beginPowerModeChange((IBinder) chain.getArg(0), mode);
             if (power < 0) return chain.proceed();
             boolean applied = false;
             try {
@@ -147,11 +160,11 @@ public class XposedInit extends XposedModule {
         });
     }
 
-    private void hookHdrLayers(ClassLoader loader, BacklightOverrideService service) {
+    private boolean hookHdrLayers(ClassLoader loader, BacklightOverrideService service,
+                                  String listenerClass, HdrContent.Source source) {
         try {
             // Reuse the platform listener before HBM applies its screen-coverage threshold.
-            var listener = Reflect.type(loader,
-                    "com.android.server.display.HighBrightnessModeController$HdrListener");
+            var listener = Reflect.type(loader, listenerClass);
             Method callback;
             try {
                 callback = Reflect.method(listener, "onHdrInfoChanged", IBinder.class,
@@ -161,16 +174,45 @@ public class XposedInit extends XposedModule {
                         int.class, int.class, int.class, int.class);
             }
             install(callback, chain -> {
-                boolean changed = service.onHdrLayersChanged((IBinder) chain.getArg(0), (int) chain.getArg(1));
+                boolean changed = service.onHdrLayersChanged((IBinder) chain.getArg(0), source, (int) chain.getArg(1));
                 try {
                     return chain.proceed();
                 } finally {
                     if (changed) service.scheduleReplay();
                 }
             });
-            log(Log.INFO, TAG, "Observing visible HDR layers on the internal display");
+            return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            log(Log.WARN, TAG, "HDR layer callback unavailable, using the vendor brightness flag", e);
+            log(Log.WARN, TAG, "HDR layer callback unavailable: " + listenerClass, e);
+            return false;
+        }
+    }
+
+    private void hookHdrRegistration(ClassLoader loader, BacklightOverrideService service,
+                                     boolean observesHbm, boolean observesDms) {
+        try {
+            var listener = Reflect.type(loader, "android.view.SurfaceControlHdrLayerInfoListener");
+            for (String method : new String[]{"register", "unregister"}) {
+                boolean active = method.equals("register");
+                install(Reflect.method(listener, method, IBinder.class), chain -> {
+                    String name = chain.getThisObject().getClass().getName();
+                    var source = observesHbm && name.equals(HBM_HDR_LISTENER) ? HdrContent.Source.HBM
+                            : observesDms && name.equals(DMS_HDR_LISTENER) ? HdrContent.Source.DISPLAY : null;
+                    if (source == null) return chain.proceed();
+                    var token = (IBinder) chain.getArg(0);
+                    boolean changed = service.onHdrRegistration(token, source, active);
+                    try {
+                        return chain.proceed();
+                    } catch (Throwable failure) {
+                        if (active) changed |= service.onHdrRegistration(token, source, false);
+                        throw failure;
+                    } finally {
+                        if (changed) service.scheduleReplay();
+                    }
+                });
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            log(Log.WARN, TAG, "HDR listener registration observation unavailable", e);
         }
     }
 
@@ -203,6 +245,34 @@ public class XposedInit extends XposedModule {
         }
     }
 
+    private void observeBacklightProxy(Class<?> proxy, boolean hasVendorArgument) {
+        observeBacklightProxy(proxy, IBinder.class, float.class);
+        if (hasVendorArgument) {
+            observeBacklightProxy(proxy, IBinder.class, float.class, float.class, float.class, float.class,
+                    boolean.class);
+        } else {
+            observeBacklightProxy(proxy, IBinder.class, float.class, float.class, float.class, float.class);
+        }
+    }
+
+    private void observeBacklightProxy(Class<?> proxy, Class<?>... parameters) {
+        try {
+            var method = Reflect.method(proxy, "setDisplayBrightness", parameters);
+            if (method.getReturnType() != boolean.class) return;
+            install(method, chain -> {
+                Object result = chain.proceed();
+                var submission = backlightSubmission.get();
+                if (submission != null && result instanceof Boolean accepted) {
+                    submission.observe((IBinder) chain.getArg(0), accepted);
+                }
+                return result;
+            });
+            observesBacklightSubmission = true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            log(Log.WARN, TAG, "Platform brightness result is unavailable for this overload", e);
+        }
+    }
+
     private void hookBacklight(Method method, BacklightOverrideService service) {
         boolean hasVendorArgument = method.getParameterCount() == 5;
         install(method, chain -> {
@@ -227,8 +297,9 @@ public class XposedInit extends XposedModule {
                                    boolean hasVendorArgument, long sequence, long power,
                                    BacklightOverrideService.ReplayContext replay) throws Throwable {
         var calibration = service.calibrationState();
+        var content = adapter.content();
         boolean vendorArgument = hasVendorArgument && (boolean) chain.getArg(4);
-        var update = service.calculate(adapter, calibration, (float) chain.getArg(0), (float) chain.getArg(1),
+        var update = service.calculate(adapter, calibration, content, (float) chain.getArg(0), (float) chain.getArg(1),
                 (float) chain.getArg(2), (float) chain.getArg(3), vendorArgument);
         BacklightOverrideService.GainWrite earlyGain = null;
         boolean needsRetry = false;
@@ -237,44 +308,72 @@ public class XposedInit extends XposedModule {
             boolean gainBeforeBacklight = DimmingPolicy.lowerGainBeforeBrightness(previous,
                     update.overrideRequest, service.appliedGain(), update.transformGain());
             if (gainBeforeBacklight) {
-                earlyGain = service.lowerGain(adapter, sequence, power, calibration, update.transformGain(), replay);
+                earlyGain = service.lowerGain(adapter, sequence, power, calibration, content, update, replay);
                 needsRetry = earlyGain == null;
             } else {
-                needsRetry = !service.canPrepareBacklight(adapter, sequence, power, calibration, replay);
+                needsRetry = !service.canPrepareBacklight(adapter, sequence, power, calibration, content, update, replay);
             }
             if (needsRetry) {
                 update = BacklightOverrideState.unchanged(update.request, update.effectivePreference, false);
             }
         }
         if (replay != null && (needsRetry || !service.allowReplay(replay))) {
-            if (earlyGain != null) service.restoreDimmingGain(adapter, sequence, power, replay, earlyGain);
+            if (earlyGain != null && content == adapter.content()) {
+                service.restoreDimmingGain(adapter, sequence, power, replay, earlyGain);
+            }
             service.reconcile(replay, power);
             return null;
         }
-        Object result;
-        try {
-            if (update.overrideRequest == update.request) {
-                result = chain.proceed();
-            } else {
-                var brightness = update.overrideRequest;
-                var args = new Object[hasVendorArgument ? 5 : 4];
-                args[0] = brightness.sdrBacklightLevel;
-                args[1] = brightness.sdrBacklightNits;
-                args[2] = brightness.backlightLevel;
-                args[3] = brightness.backlightNits;
-                if (hasVendorArgument) args[4] = vendorArgument;
-                result = chain.proceed(args);
+        Object[] args = null;
+        if (update.overrideRequest != update.request) {
+            var brightness = update.overrideRequest;
+            args = new Object[hasVendorArgument ? 5 : 4];
+            args[0] = brightness.sdrBacklightLevel;
+            args[1] = brightness.sdrBacklightNits;
+            args[2] = brightness.backlightLevel;
+            args[3] = brightness.backlightNits;
+            if (hasVendorArgument) args[4] = vendorArgument;
+        }
+        BacklightSubmission<IBinder> observation = null;
+        if (observesBacklightSubmission) {
+            observation = backlightSubmission.get();
+            if (observation == null) {
+                observation = new BacklightSubmission<>();
+                backlightSubmission.set(observation);
             }
+            observation.begin(adapter.displayToken());
+        }
+        Object result;
+        var submission = BacklightSubmission.Result.UNOBSERVED;
+        try {
+            boolean obsolete = args != null
+                    ? !service.canSubmitOverride(adapter, calibration, update, content, sequence, power, replay)
+                    : replay != null && !service.canSubmitNativeReplay(replay, update, content);
+            if (obsolete) {
+                if (earlyGain != null && content == adapter.content()) {
+                    service.restoreDimmingGain(adapter, sequence, power, replay, earlyGain);
+                }
+                if (replay != null) {
+                    service.reconcile(replay, power);
+                    return null;
+                }
+                update = BacklightOverrideState.unchanged(update.request, update.effectivePreference, false);
+                args = null;
+                needsRetry = true;
+            }
+            result = args == null ? chain.proceed() : chain.proceed(args);
         } catch (Throwable failure) {
-            if (earlyGain != null) service.restoreDimmingGain(adapter, sequence, power, replay, earlyGain);
             if (replay == null) {
                 service.systemCallFailed(adapter, sequence, power);
             } else {
-                service.reconcile(replay, power);
+                service.reconcileAfterBacklight(replay, power);
             }
             throw failure;
+        } finally {
+            if (observation != null) submission = observation.end();
         }
-        service.finishBacklight(adapter, calibration, update, vendorArgument, needsRetry, sequence, power, replay);
+        service.finishBacklight(adapter, calibration, content, update, vendorArgument, needsRetry,
+                sequence, power, replay, submission);
         return result;
     }
 

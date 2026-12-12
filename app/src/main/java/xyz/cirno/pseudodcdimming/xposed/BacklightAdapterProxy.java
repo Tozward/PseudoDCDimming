@@ -6,6 +6,7 @@ import android.view.Display;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicReference;
 
 import xyz.cirno.pseudodcdimming.BacklightRequest;
 
@@ -19,10 +20,11 @@ final class BacklightAdapterProxy {
     private final Field requestedState;
     private final Field committedState;
     private final PanelBacklight panelBacklight = new PanelBacklight();
-    private volatile boolean hasHdrLayers;
+    private final AtomicReference<HdrContent> content;
 
     BacklightAdapterProxy(Object adapter, Object displayDevice, IBinder token, long physicalId,
-                          Method setBacklightMethod, Field requestedState, Field committedState) {
+                          Method setBacklightMethod, Field requestedState, Field committedState,
+                          boolean hdrObservationAvailable) {
         this.adapter = adapter;
         this.displayDevice = displayDevice;
         this.token = token;
@@ -30,6 +32,7 @@ final class BacklightAdapterProxy {
         this.setBacklightMethod = setBacklightMethod;
         this.requestedState = requestedState;
         this.committedState = committedState;
+        content = new AtomicReference<>(HdrContent.initial(hdrObservationAvailable));
     }
 
     boolean isAdapter(Object candidate) {
@@ -44,6 +47,10 @@ final class BacklightAdapterProxy {
         return token.equals(candidate);
     }
 
+    IBinder displayToken() {
+        return token;
+    }
+
     boolean isDisplay(long candidateId) {
         return physicalId == candidateId;
     }
@@ -52,13 +59,29 @@ final class BacklightAdapterProxy {
         return panelBacklight.read();
     }
 
-    boolean hasHdrLayers() {
-        return hasHdrLayers;
+    HdrContent content() {
+        return content.get();
     }
 
-    boolean updateHdrLayers(boolean present) {
-        if (hasHdrLayers == present) return false;
-        hasHdrLayers = present;
+    boolean updateHdrLayers(HdrContent.Source source, int layerCount) {
+        HdrContent before;
+        HdrContent after;
+        do {
+            before = content.get();
+            after = before.observe(source, layerCount);
+            if (before == after) return false;
+        } while (!content.compareAndSet(before, after));
+        return true;
+    }
+
+    boolean updateHdrRegistration(HdrContent.Source source, boolean active) {
+        HdrContent before;
+        HdrContent after;
+        do {
+            before = content.get();
+            after = before.registration(source, active);
+            if (before == after) return false;
+        } while (!content.compareAndSet(before, after));
         return true;
     }
 

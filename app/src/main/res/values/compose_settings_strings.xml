@@ -13,7 +13,14 @@
     <string name="white_screen_exit_summary">Press Back to end the test</string>
     <string name="save_brightness">Save</string>
     <string name="start_white_test">Start test</string>
-    <string name="calibration_readout">HAL %1$s%% · calibrated %2$s cd/m² · DBV %3$s</string>
+    <string name="calibration_readout">Total backlight %1$s · DBV %3$s\nSDR white point %2$s\nColor matrix %4$s · %5$s</string>
+    <string name="brightness_channel_format">%1$s%% · calibrated %2$s cd/m²</string>
+    <string name="sdr_white_point">SDR white point</string>
+    <string name="matrix_gain_title">Color matrix gain</string>
+    <string name="matrix_submission">%1$s · %2$s</string>
+    <string name="submission_proxy_accepted">Backlight proxy accepted the request</string>
+    <string name="submission_returned">Display call returned</string>
+    <string name="submission_pending">Submission unconfirmed</string>
     <string name="brightness_precision_hint">Up to 4 decimal places</string>
     <string name="gain_at_or_above_floor">%1$s · At or above floor, following system</string>
 </resources>

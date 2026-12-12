@@ -1,7 +1,6 @@
 package xyz.cirno.pseudodcdimming.xposed;
 
 import xyz.cirno.pseudodcdimming.BacklightRequest;
-import xyz.cirno.pseudodcdimming.util.PerceptualQuantizer;
 
 final class DimmingPolicy {
     // SurfaceControl power modes, distinct from android.view.Display states.
@@ -41,18 +40,20 @@ final class DimmingPolicy {
                 && (!Float.isFinite(previous) || previous < 0.0f || next > previous);
     }
 
-    static boolean allowsContentDimming(boolean hasHdrLayers, boolean galleryHdrBoost) {
-        return !hasHdrLayers && !galleryHdrBoost;
+    static boolean isMatchedSdr(BacklightRequest request) {
+        return isValidLevel(request.sdrBacklightLevel)
+                && request.sdrBacklightLevel == request.backlightLevel
+                && Float.isFinite(request.sdrBacklightNits) && request.sdrBacklightNits >= 0.0f
+                && request.sdrBacklightNits == request.backlightNits;
     }
 
     static BacklightOverrideState adjust(BacklightRequest request,
                                          BacklightOverridePreferenceLocal preference,
                                          float deviceMinimumNits, boolean canDim) {
         // Negative backlight is a power-state sentinel, not a user brightness.
-        if (!canDim || !preference.enabled || !isValidLevel(request.backlightLevel)
+        if (!canDim || !preference.enabled || !isMatchedSdr(request)
                 || request.backlightLevel >= preference.minimumOverrideBacklightLevel
                 || !isValidLevel(preference.minimumOverrideBacklightLevel)
-                || !Float.isFinite(request.backlightNits) || request.backlightNits < 0.0f
                 || !Float.isFinite(preference.minimumOverrideBacklightNits)
                 || preference.minimumOverrideBacklightNits <= 0.0f
                 || !Float.isFinite(deviceMinimumNits) || deviceMinimumNits < 0.0f) {
@@ -65,16 +66,7 @@ final class DimmingPolicy {
             return BacklightOverrideState.unchanged(request, preference, canDim);
         }
 
-        float sdrBacklight = request.sdrBacklightLevel;
-        float sdrNits = request.sdrBacklightNits;
-        if (isValidLevel(sdrBacklight) && Float.isFinite(sdrNits) && sdrNits >= 0.0f
-                && (sdrNits == request.backlightNits
-                || Math.abs(PerceptualQuantizer.NitsToSignal(sdrNits)
-                        - PerceptualQuantizer.NitsToSignal(request.backlightNits)) < 1.0 / 512.0)) {
-            sdrBacklight = preference.minimumOverrideBacklightLevel;
-            sdrNits = preference.minimumOverrideBacklightNits;
-        }
-        var adjusted = new BacklightRequest(sdrBacklight, sdrNits,
+        var adjusted = new BacklightRequest(preference.minimumOverrideBacklightLevel, preference.minimumOverrideBacklightNits,
                 preference.minimumOverrideBacklightLevel, preference.minimumOverrideBacklightNits);
         return new BacklightOverrideState(request, adjusted, gain, preference, true);
     }

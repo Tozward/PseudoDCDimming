@@ -13,7 +13,14 @@
     <string name="white_screen_exit_summary">返回即可结束测试</string>
     <string name="save_brightness">保存</string>
     <string name="start_white_test">开始测试</string>
-    <string name="calibration_readout">硬件亮度%1$s%% · 标定%2$s cd/m² · 驱动等级 (DBV) %3$s</string>
+    <string name="calibration_readout">硬件亮度%1$s · 驱动等级 (DBV) %3$s\nSDR白点%2$s\n矩阵系数%4$s · %5$s</string>
+    <string name="brightness_channel_format">%1$s%% · 系统标定%2$s cd/m²</string>
+    <string name="sdr_white_point">SDR白点</string>
+    <string name="matrix_gain_title">矩阵系数</string>
+    <string name="matrix_submission">%1$s · %2$s</string>
+    <string name="submission_proxy_accepted">背光接口已接收</string>
+    <string name="submission_returned">显示调用已返回</string>
+    <string name="submission_pending">提交待确认</string>
     <string name="brightness_precision_hint">最多四位小数</string>
     <string name="gain_at_or_above_floor">%1$s · 已达下限，跟随系统</string>
 </resources>

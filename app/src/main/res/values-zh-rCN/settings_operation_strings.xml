@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="prefs_save_unconfirmed_title">设置保存未确认</string>
+    <string name="prefs_save_unconfirmed_message">当前显示上次确认的设置，可以重新保存</string>
     <string name="prefs_saved_pending_title">设置已保存，等待生效</string>
     <string name="prefs_saved_pending_message">当前模块尚未确认应用这些设置。可以再次保存重试，或重启以读取已保存的设置</string>
     <string name="approximate_test_result">近似结果 · 请求 %1$s%% · %2$s</string>

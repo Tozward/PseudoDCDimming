@@ -2,55 +2,48 @@ package xyz.cirno.pseudodcdimming;
 
 final class CalibrationController {
     private static final float STABILITY_TOLERANCE = 0.00001f;
-    private static final float HAL_MATCH_TOLERANCE = 0.0000004f;
-    private static final float MIN_WINDOW = 0.000001f;
-    // One step at four decimal places in the percentage editor, on a normalized scale.
-    private static final float MAX_PLATEAU_BRACKET = 0.000001f;
     private static final int STABLE_SAMPLES = 2;
     private static final int MISSING_DRIVER_SAMPLES = 3;
-    private static final int MAX_SEARCH_STEPS = 24;
 
     enum Decision {
-        WAIT, CHANGE_TARGET, MATCH, CLOSEST, UNREACHABLE
+        WAIT, CHANGE_TARGET, MATCH, CLOSEST
     }
 
     private final float requestedHal;
-    private float windowCandidate;
-    private Bound lower;
-    private Bound upper;
-    private Bound closest;
-    private Bound verifying;
-    private float previousWindow = Float.NaN;
-    private float previousMeasuredHal = Float.NaN;
+    private float candidate;
+    private Reading originalReading;
+    private boolean returningToOriginal;
+    private boolean comparisonInvalidated;
     private float lastHal = Float.NaN;
     private long lastSequence = -1;
-    private long sequenceBeforeWindow = -1;
+    private long contentSequence = -1;
+    private long sequenceBeforeTarget = -1;
     private int lastLevel = -1;
     private int stableSamples;
-    private int searchSteps;
 
     CalibrationController(float requestedHal) {
         this.requestedHal = requestedHal;
-        windowCandidate = Math.max(MIN_WINDOW, requestedHal);
-    }
-
-    static boolean validTarget(float hal) {
-        return Float.isFinite(hal) && hal > 0.0f && hal <= 1.0f;
+        candidate = requestedHal;
     }
 
     float candidate() {
-        return windowCandidate;
+        return candidate;
     }
 
-    Decision observe(boolean available, float hal, int driverLevel, long requestSequence) {
+    Decision observe(boolean available, float hal, int driverLevel, long requestSequence, long contentSequence) {
+        if (contentSequence >= 0 && contentSequence != this.contentSequence) {
+            if (this.contentSequence >= 0 && originalReading != null) comparisonInvalidated = true;
+            this.contentSequence = contentSequence;
+            stableSamples = 0;
+            lastHal = Float.NaN;
+        }
         if (!available || !Float.isFinite(hal) || hal < 0.0f || hal > 1.0f) {
             stableSamples = 0;
             return Decision.WAIT;
         }
         if (requestSequence < lastSequence) return Decision.WAIT;
-        if (requestSequence >= 0) lastSequence = requestSequence;
-        boolean publicationUnchanged = sequenceBeforeWindow >= 0 && lastSequence == sequenceBeforeWindow;
-        if (verifying != null && publicationUnchanged) return Decision.WAIT;
+        lastSequence = requestSequence;
+        boolean publicationUnchanged = sequenceBeforeTarget >= 0 && lastSequence == sequenceBeforeTarget;
 
         int level = driverLevel >= 0 ? driverLevel : -1;
         float previousHal = lastHal;
@@ -62,100 +55,47 @@ final class CalibrationController {
         lastLevel = level;
         lastHal = hal;
         int requiredSamples = level < 0 || publicationUnchanged ? MISSING_DRIVER_SAMPLES : STABLE_SAMPLES;
-        if (stableSamples < requiredSamples) {
-            return Decision.WAIT;
-        }
+        if (stableSamples < requiredSamples) return Decision.WAIT;
 
-        if (Math.abs(hal - requestedHal) <= HAL_MATCH_TOLERANCE) {
-            if (Math.abs(previousHal - requestedHal) > HAL_MATCH_TOLERANCE) return Decision.WAIT;
-            return Decision.MATCH;
-        }
-        if (verifying != null) {
-            if (level != verifying.level()
-                    || Math.abs(hal - verifying.hal()) > HAL_MATCH_TOLERANCE
-                    || Math.abs(previousHal - verifying.hal()) > HAL_MATCH_TOLERANCE) {
+        if (matchesTarget(hal) && matchesTarget(previousHal)) return Decision.MATCH;
+        if (comparisonInvalidated) return Decision.CLOSEST;
+        if (returningToOriginal) {
+            // A late sample from the probe must not be displayed as the original reading.
+            if (level != originalReading.level() || Math.abs(hal - originalReading.hal()) > STABILITY_TOLERANCE) {
                 return Decision.WAIT;
             }
-            if (verifying == closest) return Decision.CLOSEST;
-            verifying = closest;
-            return moveTo(closest.window());
+            return Decision.CLOSEST;
         }
-        return nextCandidate(hal < requestedHal, hal, level);
-    }
-
-    private Decision nextCandidate(boolean increase, float hal, int level) {
-        if (increase) {
-            lower = updateBound(lower, hal, level);
-        } else {
-            upper = updateBound(upper, hal, level);
-        }
-        float lowerWindow = lower == null ? MIN_WINDOW : lower.window();
-        float upperWindow = upper == null ? 1.0f : upper.window();
-        boolean bracketed = lower != null && upper != null;
-        if (bracketed && upperWindow > lowerWindow && upperWindow - lowerWindow <= MAX_PLATEAU_BRACKET
-                && (lower.plateau() || upper.plateau())) {
-            closest = requestedHal - lower.hal() <= upper.hal() - requestedHal ? lower : upper;
-            // Cross the bracket before accepting a fallback, even if currently on its closer side.
-            verifying = closest.window() == windowCandidate ? (increase ? upper : lower) : closest;
-            return moveTo(verifying.window());
-        }
-        if (++searchSteps >= MAX_SEARCH_STEPS || upperWindow <= lowerWindow) {
-            return Decision.UNREACHABLE;
-        }
-
-        float next = estimateWindow(hal, bracketed);
-        if (!bracketed) {
-            float edge = increase ? upperWindow : lowerWindow;
-            if (Math.abs(edge - windowCandidate) < 0.002f || (increase ? next >= edge : next <= edge)) {
-                next = edge;
+        if (originalReading == null) {
+            float error = requestedHal - hal;
+            float neighbor = requestedHal + error;
+            // The native strategy already accepts panel brightness directly. Allow one local
+            // correction for rounding, never invert the mapping of a distant firmware clamp.
+            if (!CalibrationTarget.permitsProbe(requestedHal, neighbor) || neighbor == candidate) {
+                return Decision.CLOSEST;
             }
+            originalReading = new Reading(hal, level);
+            return moveTo(neighbor);
         }
-        if (!Float.isFinite(next) || next == windowCandidate
-                || next < lowerWindow || next > upperWindow
-                || (bracketed && (next == lowerWindow || next == upperWindow))) {
-            next = lowerWindow + (upperWindow - lowerWindow) * 0.5f;
+
+        if (Math.abs(hal - requestedHal) < Math.abs(originalReading.hal() - requestedHal)) {
+            return Decision.CLOSEST;
         }
-        if (next == windowCandidate || (bracketed && (next <= lowerWindow || next >= upperWindow))) {
-            return Decision.UNREACHABLE;
-        }
-        previousWindow = windowCandidate;
-        previousMeasuredHal = hal;
-        return moveTo(next);
+        returningToOriginal = true;
+        return moveTo(requestedHal);
     }
 
-    private Bound updateBound(Bound previous, float hal, int level) {
-        boolean plateau = previous != null && previous.window() != windowCandidate
-                && previous.hal() == hal && previous.level() == level;
-        return new Bound(windowCandidate, hal, level, plateau);
+    private boolean matchesTarget(float hal) {
+        return Math.abs(hal - requestedHal) <= CalibrationTarget.MATCH_TOLERANCE;
     }
 
-    private Decision moveTo(float window) {
-        windowCandidate = window;
-        sequenceBeforeWindow = lastSequence;
+    private Decision moveTo(float target) {
+        candidate = target;
+        sequenceBeforeTarget = lastSequence;
         stableSamples = 0;
+        lastHal = Float.NaN;
         return Decision.CHANGE_TARGET;
     }
 
-    private float estimateWindow(float hal, boolean bracketed) {
-        if (bracketed && upper.hal() > lower.hal()) {
-            if (lower.plateau() || upper.plateau()) return Float.NaN;
-            float fraction = (requestedHal - lower.hal()) / (upper.hal() - lower.hal());
-            // Bisect instead when interpolation would keep probing a clamped range.
-            if (fraction < 0.1f || fraction > 0.9f) return Float.NaN;
-            return lower.window() + fraction * (upper.window() - lower.window());
-        }
-        float measuredDifference = hal - previousMeasuredHal;
-        float windowDifference = windowCandidate - previousWindow;
-        if (Math.abs(measuredDifference) > HAL_MATCH_TOLERANCE
-                && measuredDifference * windowDifference > 0.0f) {
-            return windowCandidate + (requestedHal - hal) * windowDifference / measuredDifference;
-        }
-        if (Float.isFinite(previousMeasuredHal) && Math.abs(measuredDifference) <= HAL_MATCH_TOLERANCE) {
-            // The firmware clamped or quantized both inputs to the same measured level.
-            return Float.NaN;
-        }
-        return hal > 0.0f ? windowCandidate * requestedHal / hal : Float.NaN;
-    }
-
-    private record Bound(float window, float hal, int level, boolean plateau) {}
+    private record Reading(float hal, int level) {}
 }

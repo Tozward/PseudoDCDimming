@@ -25,6 +25,11 @@ public final class CalibrationActivity extends Activity {
     public static final String EXTRA_TARGET_HAL = "xyz.cirno.pseudodcdimming.calibration.target_hal";
     public static final String EXTRA_MEASURED_HAL = "xyz.cirno.pseudodcdimming.calibration.measured_hal";
     public static final String EXTRA_MEASURED_NITS = "xyz.cirno.pseudodcdimming.calibration.measured_nits";
+    public static final String EXTRA_MEASURED_TOTAL_HAL = "xyz.cirno.pseudodcdimming.calibration.measured_total_hal";
+    public static final String EXTRA_MEASURED_TOTAL_NITS = "xyz.cirno.pseudodcdimming.calibration.measured_total_nits";
+    public static final String EXTRA_MEASURED_MATRIX_GAIN = "xyz.cirno.pseudodcdimming.calibration.measured_matrix_gain";
+    public static final String EXTRA_MEASURED_SUBMISSION_COMPLETE =
+            "xyz.cirno.pseudodcdimming.calibration.measured_submission_complete";
     public static final String EXTRA_MEASURED_DBV = "xyz.cirno.pseudodcdimming.calibration.measured_dbv";
     public static final String EXTRA_MEASURED_DBV_MAX = "xyz.cirno.pseudodcdimming.calibration.measured_dbv_max";
     public static final String EXTRA_FAILURE_REASON = "xyz.cirno.pseudodcdimming.calibration.failure_reason";
@@ -35,10 +40,12 @@ public final class CalibrationActivity extends Activity {
     private static final long SETTLE_DELAY_MS = 100;
     private static final long SAMPLE_INTERVAL_MS = 100;
     private static final long TEST_BUDGET_MS = 18_000;
+    private static final long LEASE_RENEW_INTERVAL_MS = 5_000;
     private static final long WHITE_ENTER_MS = 350;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable sample = this::sampleReading;
     private final Runnable sampleTimeout = this::failTimedOut;
+    private final Runnable renewLease = this::renewCalibrationLease;
     private TestSession session;
     private int exitNotice;
 
@@ -106,7 +113,7 @@ public final class CalibrationActivity extends Activity {
             return;
         }
         float requestedHal = getIntent().getFloatExtra(EXTRA_TARGET_HAL, Float.NaN);
-        if (!CalibrationController.validTarget(requestedHal)) {
+        if (!CalibrationTarget.isValid(requestedHal)) {
             fail(R.string.calibration_test_invalid_target);
             return;
         }
@@ -148,9 +155,33 @@ public final class CalibrationActivity extends Activity {
         }
         if (test.released) return;
         if (started) handler.post(() -> {
-            if (session == test) handler.postDelayed(sample, SETTLE_DELAY_MS);
+            if (session == test) {
+                handler.postDelayed(sample, SETTLE_DELAY_MS);
+                handler.postDelayed(renewLease, LEASE_RENEW_INTERVAL_MS);
+            }
         });
         else handler.post(() -> failIfActive(test, R.string.calibration_test_service_unavailable));
+    }
+
+    private void renewCalibrationLease() {
+        var test = session;
+        if (test == null) return;
+        application().runDisplayTask(() -> {
+            if (test.released) return;
+            boolean renewed;
+            try {
+                renewed = test.service.renewCalibration(test.owner);
+            } catch (RemoteException | RuntimeException e) {
+                Log.w(TAG, "Could not renew the brightness test", e);
+                renewed = false;
+            }
+            boolean accepted = renewed;
+            handler.post(() -> {
+                if (session != test) return;
+                if (accepted) handler.postDelayed(renewLease, LEASE_RENEW_INTERVAL_MS);
+                else fail(R.string.calibration_test_service_unavailable);
+            });
+        });
     }
 
     private void prepareWindow(TestSession test) {
@@ -221,12 +252,11 @@ public final class CalibrationActivity extends Activity {
         }
         try {
             switch (test.controller.observe(reading.available, reading.halBrightness,
-                    reading.driverLevel, reading.requestSequence)) {
+                    reading.driverLevel, reading.requestSequence, reading.contentSequence)) {
                 case WAIT -> handler.postDelayed(sample, SAMPLE_INTERVAL_MS);
                 case CHANGE_TARGET -> updateCalibration(test, test.controller.candidate());
                 case MATCH -> complete(test, reading, false);
                 case CLOSEST -> complete(test, reading, true);
-                case UNREACHABLE -> fail(R.string.calibration_test_hal_unstable);
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not apply the display reading during the brightness test", e);
@@ -242,6 +272,10 @@ public final class CalibrationActivity extends Activity {
                 .putExtra(EXTRA_APPROXIMATE, approximate)
                 .putExtra(EXTRA_MEASURED_HAL, reading.halBrightness)
                 .putExtra(EXTRA_MEASURED_NITS, reading.nits)
+                .putExtra(EXTRA_MEASURED_TOTAL_HAL, reading.totalHalBrightness)
+                .putExtra(EXTRA_MEASURED_TOTAL_NITS, reading.totalNits)
+                .putExtra(EXTRA_MEASURED_MATRIX_GAIN, reading.matrixGain)
+                .putExtra(EXTRA_MEASURED_SUBMISSION_COMPLETE, reading.submissionComplete)
                 .putExtra(EXTRA_MEASURED_DBV, reading.driverLevel)
                 .putExtra(EXTRA_MEASURED_DBV_MAX, reading.driverMaximum));
     }
@@ -271,6 +305,7 @@ public final class CalibrationActivity extends Activity {
         session = null;
         test.released = true;
         stopSampling();
+        handler.removeCallbacks(renewLease);
         if (test.reveal != null) test.reveal.cancel();
 
         try {
