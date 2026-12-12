@@ -20,7 +20,7 @@ android {
         targetSdk 33
         // Keep the community version code so this test rollout can be reverted in place.
         versionCode 7
-        versionName displayTrace.get() ? "1.5.4-test.6-native-sdr-trace" : "1.5.4-test.6-native-sdr"
+        versionName displayTrace.get() ? "1.5.4-test.6-native-sdr-gpu-trace" : "1.5.4-test.6-native-sdr-gpu"
         buildConfigField 'boolean', 'DISPLAY_TRACE', displayTrace.get().toString()
     }
 

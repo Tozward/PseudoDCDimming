@@ -118,8 +118,11 @@ public class XposedInit extends XposedModule {
                                    Class<?> backlightAdapter) {
         try {
             var get = Reflect.method(properties, "get", String.class);
+            var getBoolean = Reflect.method(properties, "getBoolean", String.class, boolean.class);
             if (!"OS4.0.2.0.XNBCNXM".equals(get.invoke(null, "ro.build.version.incremental"))
                     || !"shennong".equals(get.invoke(null, "ro.product.device"))
+                    || !Boolean.TRUE.equals(getBoolean.invoke(null, "vendor.display.disable_sdr_dimming", false))
+                    || !Boolean.TRUE.equals(getBoolean.invoke(null, "persist.sys.disable_sdr_dimming", false))
                     || Reflect.field(displayAdapter, "mDisableSdrBrightness").getBoolean(null)) return null;
             var useSurfaceControl = Reflect.field(backlightAdapter, "mUseSurfaceControlBrightness");
             var surfaceControl = Reflect.type(loader, "android.view.SurfaceControl");
@@ -342,7 +345,8 @@ public class XposedInit extends XposedModule {
             args[1] = brightness.sdrBacklightNits;
             args[2] = brightness.backlightLevel;
             args[3] = brightness.backlightNits;
-            if (hasVendorArgument) args[4] = vendorArgument;
+            // Use the per-request client dimming flag only for an admitted SDR override.
+            if (hasVendorArgument) args[4] = true;
         }
         BacklightSubmission<IBinder> observation = null;
         if (observesBacklightSubmission) {
