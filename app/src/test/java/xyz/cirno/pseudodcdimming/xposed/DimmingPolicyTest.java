@@ -95,6 +95,9 @@ public class DimmingPolicyTest {
         var result = DimmingPolicy.adjust(belowFloor, PREF, 2.0f, true);
         assertEquals(PREF.minimumOverrideBacklightLevel, result.overrideRequest.backlightLevel, 0.0f);
         assertEquals(0.6f, result.gain, 0.0f);
+
+        var differentBrightness = new BacklightRequest(0.05f, 50.0f, 0.05f, 50.0f);
+        assertSame(result.overrideRequest, DimmingPolicy.adjust(differentBrightness, PREF, 2.0f, true).overrideRequest);
     }
 
     @Test

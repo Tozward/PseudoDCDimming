@@ -6,6 +6,10 @@ on:
       - '**'
   workflow_dispatch:
     inputs:
+      display_trace:
+        description: Build a diagnostic APK with optional Perfetto display spans
+        type: boolean
+        default: false
       sign_compatibility_apk:
         description: Sign an in-place update with the public AOSP test key used by the community APK
         type: boolean
@@ -22,6 +26,12 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
+      - name: Validate build variant
+        if: inputs.display_trace && inputs.validated_run_id
+        run: |
+          echo "A trace variant requires its own build"
+          exit 1
+
       - name: Check out sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +62,9 @@ jobs:
 
       - name: Build and verify
         if: ${{ !inputs.validated_run_id || !inputs.sign_compatibility_apk }}
-        run: bash gradlew --continue :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+        env:
+          DISPLAY_TRACE: ${{ inputs.display_trace || 'false' }}
+        run: bash gradlew --continue -PdisplayTrace="$DISPLAY_TRACE" :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 
       - name: Download the verified build
         if: inputs.validated_run_id && inputs.sign_compatibility_apk

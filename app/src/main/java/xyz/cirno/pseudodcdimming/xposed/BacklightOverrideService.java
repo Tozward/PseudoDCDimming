@@ -11,6 +11,7 @@ import android.os.RemoteCallbackList;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.SystemClock;
+import android.os.Trace;
 import android.util.Log;
 
 import java.lang.reflect.InvocationTargetException;
@@ -292,8 +293,13 @@ public class BacklightOverrideService {
 
     private void queuePendingWork() {
         var handler = replayHandler;
-        if (handler == null || (workVersion.get() == checkedWorkVersion
-                && pendingGainClear.get() == null)) return;
+        if (handler == null || !order.powerStable()) return;
+        if (pendingGainClear.get() == null) {
+            if (workVersion.get() == checkedWorkVersion) return;
+            // A completed system call or power transition queues work again after publication.
+            var request = last.get().original();
+            if (request == null || !order.permitsReplay(request.sequence(), request.powerEpoch())) return;
+        }
         if (replayScheduled.compareAndSet(false, true) && !handler.post(replayPreference)) {
             replayScheduled.set(false);
         }
@@ -967,7 +973,12 @@ public class BacklightOverrideService {
                 }
                 matrix[0] = matrix[5] = matrix[10] = gain;
             }
-            transformManager.setColorMatrix(GAIN_LAYER, matrix);
+            if (BuildConfig.DISPLAY_TRACE) Trace.beginSection("PDC/gain");
+            try {
+                transformManager.setColorMatrix(GAIN_LAYER, matrix);
+            } finally {
+                if (BuildConfig.DISPLAY_TRACE) Trace.endSection();
+            }
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
             Log.w(TAG, "Could not update the display color matrix", e);

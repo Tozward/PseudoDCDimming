@@ -66,8 +66,6 @@ final class DimmingPolicy {
             return BacklightOverrideState.unchanged(request, preference, canDim);
         }
 
-        var adjusted = new BacklightRequest(preference.minimumOverrideBacklightLevel, preference.minimumOverrideBacklightNits,
-                preference.minimumOverrideBacklightLevel, preference.minimumOverrideBacklightNits);
-        return new BacklightOverrideState(request, adjusted, gain, preference, true);
+        return new BacklightOverrideState(request, preference.floorRequest, gain, preference, true);
     }
 }

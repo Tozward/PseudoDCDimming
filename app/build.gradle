@@ -4,6 +4,8 @@ plugins {
     alias(libs.plugins.refine)
 }
 
+def displayTrace = providers.gradleProperty('displayTrace').map { it == 'true' }.orElse(false)
+
 android {
     namespace 'xyz.cirno.pseudodcdimming'
     compileSdk {
@@ -18,7 +20,8 @@ android {
         targetSdk 33
         // Keep the community version code so this test rollout can be reverted in place.
         versionCode 7
-        versionName "1.5.4-test.5"
+        versionName displayTrace.get() ? "1.5.4-test.6-trace" : "1.5.4-test.6"
+        buildConfigField 'boolean', 'DISPLAY_TRACE', displayTrace.get().toString()
     }
 
     buildTypes {

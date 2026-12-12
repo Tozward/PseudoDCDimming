@@ -5,6 +5,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.Trace;
 import android.util.Log;
 import android.view.Display;
 
@@ -16,6 +17,7 @@ import java.lang.reflect.Modifier;
 import io.github.libxposed.api.XposedInterface.Chain;
 import io.github.libxposed.api.XposedModule;
 import xyz.cirno.pseudodcdimming.BacklightOverridePreference;
+import xyz.cirno.pseudodcdimming.BuildConfig;
 import xyz.cirno.pseudodcdimming.IBacklightOverrideService;
 import xyz.cirno.pseudodcdimming.ServiceDiscovery;
 import xyz.cirno.pseudodcdimming.ServiceDiscoveryResult;
@@ -148,11 +150,13 @@ public class XposedInit extends XposedModule {
             long power = service.beginPowerModeChange((IBinder) chain.getArg(0), mode);
             if (power < 0) return chain.proceed();
             boolean applied = false;
+            if (BuildConfig.DISPLAY_TRACE) Trace.beginSection("PDC/power");
             try {
                 Object result = chain.proceed();
                 applied = true;
                 return result;
             } finally {
+                if (BuildConfig.DISPLAY_TRACE) Trace.endSection();
                 service.endPowerModeChange(power, applied && (DimmingPolicy.clearGainAfterPowerMode(
                         mode, separateDozeBrightness)
                         || (!separateDozeBrightness && mode == DimmingPolicy.POWER_MODE_NORMAL)));
@@ -285,9 +289,11 @@ public class XposedInit extends XposedModule {
             }
             long sequence = replay == null ? service.beginSystemCall() : replay.request().sequence();
             long power = replay == null ? service.powerEpoch() : replay.request().powerEpoch();
+            if (BuildConfig.DISPLAY_TRACE) Trace.beginSection(replay == null ? "PDC/system" : "PDC/replay");
             try {
                 return submitBacklight(chain, service, adapter, hasVendorArgument, sequence, power, replay);
             } finally {
+                if (BuildConfig.DISPLAY_TRACE) Trace.endSection();
                 if (replay == null) service.endSystemCall();
             }
         });
@@ -361,7 +367,12 @@ public class XposedInit extends XposedModule {
                 args = null;
                 needsRetry = true;
             }
-            result = args == null ? chain.proceed() : chain.proceed(args);
+            if (BuildConfig.DISPLAY_TRACE) Trace.beginSection("PDC/vendor");
+            try {
+                result = args == null ? chain.proceed() : chain.proceed(args);
+            } finally {
+                if (BuildConfig.DISPLAY_TRACE) Trace.endSection();
+            }
         } catch (Throwable failure) {
             if (replay == null) {
                 service.systemCallFailed(adapter, sequence, power);
